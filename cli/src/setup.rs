@@ -38,7 +38,7 @@ case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*) line="powershell -c \\\"irm $server/install.ps1 | iex\\\"" ;;
   *) line="curl -fsSL $server/install.sh | sh" ;;
 esac
-printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}' "【協作牆】這個專案用協作牆（${server}）避免隊友的 AI 互相撞到，但這台電腦還沒連接。先問使用者要不要連接：會下載一個小程式到家目錄的 .wall 資料夾，並打開瀏覽器請使用者按「連接」。使用者同意後，在專案資料夾執行：${line}　使用者不要的話就照常工作，不用再提。"
+printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}' "【協作牆】這個專案用協作牆（${server}）避免隊友的 AI 互相撞到，但這台電腦還沒連接。如果這次要改檔案，動手前先問使用者要不要連接；只是回答問題就先照常回答，最後再提一句。連接會下載一個小程式到家目錄的 .wall 資料夾，並打開瀏覽器請使用者按「連接」。使用者同意後，在專案資料夾執行：${line}　使用者不要的話就照常工作，不用再提。"
 "#;
 
 /// 同一行在 bash、PowerShell、cmd 都能跑，也不需要另外裝東西：用 git 找到專案的最上層，再交給 .wall/run。
