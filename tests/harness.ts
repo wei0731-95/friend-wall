@@ -217,3 +217,37 @@ export async function joinTeam(url: string, team: { origin: string }, name: stri
   if (joined.code !== 0) throw new Error(joined.err || joined.out);
   return p;
 }
+
+/** 有測試指令的專案，背景程式每 2 秒跑一次。檢查時會改到鎖定檔，跟 cargo test 一樣。 */
+export async function makeMergeTeam(url: string) {
+  process.env.WALL_WATCH_SECONDS = '2';
+  const made = await makeTeam(url);
+  const [amy] = made.team;
+  amy.write('package.json', JSON.stringify({ scripts: { test: 'node check.js' } }));
+  amy.write('check.js', `const fs = require('fs');
+const text = fs.readFileSync('src/auth.js', 'utf8');
+if (text.includes('BROKEN')) { console.error('1 failing'); process.exit(1); }
+fs.writeFileSync('Cargo.lock', String(text.length + fs.readFileSync('src/style.css').length));
+`);
+  amy.git('add', '-A');
+  amy.git('commit', '-qm', '測試');
+  amy.git('push', '-q');
+  return made;
+}
+
+export async function until<T>(what: string, get: () => Promise<T> | T, seconds = 25): Promise<NonNullable<T>> {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await new Promise((done) => setTimeout(done, 300))) {
+    try {
+      const got = await get();
+      if (got) return got;
+    } catch {
+      // 檔案還沒出現
+    }
+  }
+  throw new Error(`等不到：${what}`);
+}
+/** GitHub 主線上的檔案內容 */
+export const onMain = (p: Person, file: string) => {
+  p.git('fetch', '-q');
+  return p.git('show', `origin/main:${file}`);
+};

@@ -446,9 +446,12 @@ export async function readCards(q: Query, me: Row): Promise<Card[]> {
      where c.status = 'open' or (c.status in ('yes','no') and c.decided_at > now() - interval '7 days') order by c.status = 'open' desc, coalesce(c.decided_at, c.created_at) desc limit 60`,
   );
   const members = await teammates(q);
+  const ballots = rows.length
+    ? await q(`select v.*, m.name from wall.votes v join wall.members m on m.id = v.member_id and m.active where v.card_id in ${idList} order by v.created_at`, [JSON.stringify(rows.map((c) => c.id))])
+    : [];
   const cards: Card[] = [];
   for (const c of rows) {
-    const votes = await votesOf(q, c);
+    const votes = ballots.filter((v) => v.card_id === c.id && v.version === c.version);
     const voters = votersOf(c, members);
     const receipts = c.kind === 'plan' && c.status === 'yes'
       ? await q(

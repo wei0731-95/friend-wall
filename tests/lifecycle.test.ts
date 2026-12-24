@@ -117,3 +117,13 @@ test('使用者可以自己決定不合併主線', async () => {
   assert.equal((await cat.wall('allow-stale')).code, 0);
   assert.equal((await cat.edit('src/style.css', 'color: red', 'color: gold')).deny, null);
 });
+
+test('還沒有程式碼的新專案：先建議用 Rust，只說一次；有程式碼就不說', async () => {
+  const { team: [dan] } = await makeTeam(server.url, [['dan', 'claude']]).catch(() => ({ team: [] as Person[] }));
+  assert.ok(dan);
+  assert.doesNotMatch((await dan.prompt()).context ?? '', /Rust/);
+  dan.git('rm', '-rq', 'src');
+  dan.session = 's2';
+  assert.match((await dan.prompt()).context!, /還沒有程式碼的新專案，這個團隊想多用 Rust。.*由使用者決定/);
+  assert.doesNotMatch((await dan.prompt()).context ?? '', /想多用 Rust/);
+});
