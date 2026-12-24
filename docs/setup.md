@@ -1,6 +1,6 @@
 # 架一面自己的牆
 
-一群朋友只要一個人做一次。需要三個帳號，免費方案就可以：[GitHub](https://github.com)、[Supabase](https://supabase.com)（資料庫）、[Vercel](https://vercel.com)（網站）。不用在電腦上安裝任何東西。
+一群朋友只要一個人做一次。需要三個帳號，免費方案就可以：[GitHub](https://github.com)、[Supabase](https://supabase.com)（資料庫）、[Vercel](https://vercel.com)（網站）。架網站不用在電腦上安裝東西。
 
 如果你在公司使用，請先看 Vercel 免費方案的條款能不能用在工作上。
 
