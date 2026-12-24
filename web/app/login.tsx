@@ -1,5 +1,6 @@
 'use client';
 import { useState, type FormEvent } from 'react';
+import { Emblem } from './parts.tsx';
 
 type Props = { local: boolean; error?: string; next?: string; title?: string; text?: string; button?: string };
 export default function Login({ local, error: initial, next = '/', title = '協作牆', text = '看到誰在做什麼，AI 動手前先避開衝突。', button = '用 GitHub 登入' }: Props) {
@@ -13,6 +14,7 @@ export default function Login({ local, error: initial, next = '/', title = '協�
   }
   return (
     <main className="gate">
+      <Emblem />
       <h1>{title}</h1>
       <p>{text}</p>
       {error && <p className="alert" role="alert">{error}</p>}

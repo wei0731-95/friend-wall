@@ -2,7 +2,7 @@
 import { useState, type FormEvent } from 'react';
 import type { Card } from '../lib/cards.ts';
 import type { State } from '../lib/service.ts';
-import { ago, Modal, Person, until, type Act } from './parts.tsx';
+import { ago, Modal, Person, until, type Act, type Slot } from './parts.tsx';
 
 const KINDS: Record<Card['kind'], string> = { help: '需要幫忙', choice: '重大選擇', plan: '改計劃', swap: '換順序' };
 const RECEIPT = { received: '已收到', waiting: '還沒收到', ignored: '收到了，但還在改取消的東西' };
@@ -20,7 +20,7 @@ function fallback(c: Card, now: number): string {
   return `${until(c.deadline!, now)}用已投的多數決定，平手就維持原樣`;
 }
 
-export function Decisions({ state, act, now, slot, onEdit }: { state: State; act: Act; now: number; slot: (id: number | null) => number; onEdit: (c: Card) => void }) {
+export function Decisions({ state, act, now, slot, onEdit }: { state: State; act: Act; now: number; slot: Slot; onEdit: (c: Card) => void }) {
   const open = state.cards.filter((c) => c.status === 'open');
   const past = state.cards.filter((c) => c.status !== 'open');
   if (!open.length && !past.length) return null;
@@ -53,14 +53,14 @@ export function Decisions({ state, act, now, slot, onEdit }: { state: State; act
   );
 }
 
-function Decision({ c, me, act, now, slot, onEdit }: { c: Card; me: number; act: Act; now: number; slot: (id: number | null) => number; onEdit: (c: Card) => void }) {
+function Decision({ c, me, act, now, slot, onEdit }: { c: Card; me: number; act: Act; now: number; slot: Slot; onEdit: (c: Card) => void }) {
   const [note, setNote] = useState('');
   const mine = c.memberId === me;
   const asks = (c.canVote && c.myChoice === null) || (c.kind === 'help' && !mine && !c.helper);
   const vote = (choice: number) => act('POST', `cards/${c.id}/vote`, { choice, note, version: c.version });
   const details = c.lines.filter((l) => l !== c.title);
   return (
-    <li className={`decision ${asks ? 'asks' : ''}`}>
+    <li id={`card-${c.id}`} className={`decision ${asks ? 'asks' : ''}`}>
       <div className="line">
         <strong className="kind">{KINDS[c.kind]}{c.urgent && '・急'}</strong>
         <span className="meta">#{c.id} · {ago(c.at, now)}</span>

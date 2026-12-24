@@ -617,7 +617,7 @@ export type State = {
   /** 離開一陣子再回來，先看這段時間的結果 */
   away: Away | null;
   collisions: { file: string; label: string; who: string[] }[];
-  avoided: { total: number; days: { day: string; count: number }[]; recent: { file: string; label: string; blocked: string; blocker: string; at: string }[] };
+  avoided: { total: number; days: { day: string; count: number }[]; /** 最近 30 天最常撞到的檔案 */ hot: { file: string; count: number } | null; recent: { file: string; label: string; blocked: string; blocker: string; at: string }[] };
   members: { id: number; login: string; name: string; devices: { id: number; name: string; lastSeenAt: string | null; here: boolean; place: 'latest' | 'dirty' | 'conflict' | null }[] }[];
 };
 
@@ -720,6 +720,12 @@ export async function readState(db: Db, me: Row, want?: number | null, looking =
        where t1.project_id = $1 order by b.created_at desc limit 5`,
       [here],
     );
+    // 同一個檔案一直撞到，拆開比較快
+    const [hot] = await q(
+      `select b.file, count(*)::int as count from wall.blocks b join wall.tasks t on t.id = b.blocked_task
+       where t.project_id = $1 and b.created_at > now() - interval '30 days' group by b.file having count(*) >= 3 order by 2 desc, max(b.created_at) desc limit 1`,
+      [here],
+    );
     const members = await q(`select id, login, name from wall.members where active order by id`);
     const devices = await q(
       `select d.id, d.member_id, d.name, d.last_seen_at, exists (select 1 from wall.device_projects x where x.device_id = d.id and x.project_id = $1) as here,
@@ -741,6 +747,7 @@ export async function readState(db: Db, me: Row, want?: number | null, looking =
       avoided: {
         total,
         days: days as { day: string; count: number }[],
+        hot: hot ? { file: hot.file, count: hot.count } : null,
         recent: recent.map((b) => ({ file: b.file, label: unitLabel(asUnit(b)), blocked: b.blocked, blocker: b.blocker, at: iso(b.created_at)! })),
       },
       members: members.map((m) => ({
