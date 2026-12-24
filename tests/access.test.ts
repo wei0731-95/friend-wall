@@ -46,7 +46,7 @@ test('任務牆：新增、移動、移除，AI 可以接待辦', async () => {
   let state = (await webs[0].call('POST', 'tasks', { title: '做設定頁' })).data;
   const card = state.board.find((t: any) => t.title === '做設定頁');
   assert.equal(card.status, 'todo');
-  assert.match((await ben.prompt()).context!, new RegExp(`待辦：#${card.id} 做設定頁`));
+  assert.match((await ben.prompt()).context!, new RegExp(`待辦：任務 ${card.id} 做設定頁`));
   await ben.start('--todo', String(card.id));
   state = await webs[0].state();
   assert.deepEqual(state.board.map((t: any) => [t.title, t.who, t.status]), [['做設定頁', 'ben', 'doing']]);

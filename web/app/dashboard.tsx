@@ -290,7 +290,7 @@ function Board({ state, act, slot }: { state: State; act: Act; slot: (id: number
                     <p>{t.title ?? 'AI 還沒寫任務名稱'}</p>
                     {t.note && <p className="meta">{t.note}</p>}
                     <div className="line">
-                      <span className="meta">#{t.id} {t.who && <Person name={t.who} slot={slot(t.memberId)} />}</span>
+                      <span className="meta">任務 {t.id} {t.who && <Person name={t.who} slot={slot(t.memberId)} />}</span>
                       <select aria-label={`移動「${t.title ?? t.id}」`} value={t.status} onChange={(e) => move(t.id, e.target.value)}>
                         {COLUMNS.map(([s, n]) => <option key={s} value={s}>{n}</option>)}
                         <option value="archived">移除</option>
