@@ -38,7 +38,7 @@ test('AI 登記任務名稱和打算改的檔案', async () => {
 test('只是打算改的檔案不擋人，但隊友會先知道', async () => {
   const { context } = await ben.prompt();
   assert.match(context!, /amy 的 Claude Code（修正登入）：打算改：src\/auth\.js/);
-  assert.match(context!, /照常送出修改/);
+  assert.match(context!, /照常送出/);
 });
 
 test('A 正在改 login()，B 的 Codex 要改同一個函式時，寫入前被擋下', async () => {
@@ -143,4 +143,33 @@ test('隊友改了函式的參數：用到它的 AI 不會被擋，但會先知�
   await amy.edit('src/auth.js', 'return true;', 'return false;');
   const other = await ben.hook('PreToolUse', { tool_name: 'Write', tool_input: { file_path: ben.file('src/home.js'), content: 'export const bye = () => logout();\n' } });
   assert.doesNotMatch(other.context ?? '', /正在改它的參數/);
+});
+
+test('擋到人的那一邊也會知道有人在等；對方不等了就不用說', async () => {
+  const { team: [amy, ben], webs } = await makeTeam(server.url, [['hal', 'claude'], ['ivy', 'codex']]);
+  await amy.prompt();
+  await amy.start('改登入');
+  await amy.edit('src/auth.js', "user === 'a'", "user === 'h'");
+  await ben.prompt();
+  await ben.start('也改登入');
+  assert.ok((await ben.edit('src/auth.js', "  return user === 'a';", "  return user === 'i';")).deny);
+  assert.equal((await webs[0].state()).workers.find((w) => w.who === 'ivy')!.waitingFor[0].who, 'hal');
+  const told = await amy.edit('src/style.css', 'blue', 'red');
+  assert.match(`${told.context}${told.after}`, /ivy 的 Codex（也改登入） 在等你改的 src\/auth\.js 的 login\(\)/);
+  assert.doesNotMatch((await amy.prompt()).context ?? '', /在等你改的/);
+});
+
+test('在網頁上留話：AI 原文轉告，留話的人看得到看過了沒', async () => {
+  const { team: [amy], webs } = await makeTeam(server.url, [['jan', 'claude'], ['kim', 'codex']]);
+  await amy.prompt();
+  await amy.start('優惠碼');
+  await amy.edit('src/auth.js', "user === 'a'", "user === 'j'");
+  const mine = async () => (await webs[1].state()).workers.find((w) => w.who === 'jan')!;
+  const { id } = await mine();
+  assert.equal((await webs[1].call('POST', `tasks/${id}/message`, { text: '欄位請用\ncoupon' })).status, 200);
+  assert.deepEqual((await mine()).said.map((n) => [n.who, n.text, n.seen]), [['kim', '欄位請用 coupon', false]]);
+  assert.match((await amy.prompt()).context!, /kim 留話給使用者：「欄位請用 coupon」。原文轉告/);
+  assert.equal((await mine()).said[0].seen, true);
+  assert.equal((await webs[1].call('POST', `tasks/${id}/message`, { text: ' ' })).status, 400);
+  assert.equal((await webs[1].call('POST', 'tasks/99999/message', { text: 'x' })).status, 409);
 });

@@ -63,7 +63,9 @@ export function Todos({ state, act }: Shared) {
   );
 }
 
-export function Avoided({ data, now }: { data: State['avoided']; now: number }) {
+export function Avoided({ state, act, now }: Shared) {
+  const data = state.avoided;
+  const split = data.hot && `把 ${data.hot.file} 拆成幾個小檔案`;
   const max = Math.max(1, ...data.days.map((d) => d.count));
   const week = data.days.reduce((n, d) => n + d.count, 0);
   return (
@@ -82,7 +84,12 @@ export function Avoided({ data, now }: { data: State['avoided']; now: number }) 
         </div>
       </div>
       <p className="meta">最近 7 天 {week} 次。同一個地方重試不會重複算。</p>
-      {data.hot && <p className="note">最常撞到 <code>{data.hot.file}</code>（{data.hot.count} 次）。可以請 AI 把它拆成幾個檔案，大家就不用等。</p>}
+      {data.hot && (
+        <div className="note">
+          最常撞到 <code>{data.hot.file}</code>（{data.hot.count} 次）。請 AI 拆成幾個小檔案，大家就比較不用等。
+          {!state.board.some((t) => t.title === split && t.status !== 'done') && <div className="choices"><button className="small" onClick={() => act('POST', 'tasks', { title: split })}>加到待辦</button></div>}
+        </div>
+      )}
       {data.recent.length > 0 && (
         <details>
           <summary>最近避開的</summary>
@@ -96,6 +103,21 @@ export function Avoided({ data, now }: { data: State['avoided']; now: number }) 
     </section>
   );
 }
+
+const PHRASES = [
+  ['併回主線', '檢查沒問題就放進主線，隊友會自動拿到'],
+  ['做任務 12', '從待辦挑一個開始'],
+  ['還原剛剛併回的', '主線退回之前的樣子'],
+  ['我卡住了，請隊友幫忙', '貼一張求助卡，附上問題'],
+  ['我想改計劃：先不做登入', '請大家投票'],
+];
+/** 剛加入的朋友不用記指令，照著說就好。 */
+export const Phrases = () => (
+  <section>
+    <h2>跟 AI 這樣說就好</h2>
+    <dl className="phrases">{PHRASES.map(([say, what]) => <div key={say}><dt>「{say}」</dt><dd className="meta">{what}</dd></div>)}</dl>
+  </section>
+);
 
 const PLACES = { latest: '已是最新的主線', dirty: '有新版，但有沒存好的修改，先沒更新', conflict: '和新版衝突，先沒更新' };
 const REMOVE = {

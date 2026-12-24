@@ -139,7 +139,8 @@ textarea { resize: vertical; }
 .stop .day { color: var(--soft); font-size: 13px; margin-bottom: 6px; }
 .stop .foot { margin-top: 4px; }
 .stop .foot .person { font-weight: 400; }
-.stop .foot .choices { margin-left: auto; gap: 0; }
+.stop .foot .choices { margin-left: auto; gap: 4px; }
+.stop a.small { padding: 7px 10px; }
 .stop .note { background: var(--surface); }
 .stop .note.stop { background: var(--stop-bg); padding: 8px 12px; }
 .stop.undone h3 { color: var(--soft); text-decoration: line-through; }
@@ -160,6 +161,9 @@ textarea { resize: vertical; }
 .tip { position: absolute; bottom: 100%; white-space: nowrap; background: var(--ink); color: var(--page); font-size: 12px; padding: 2px 8px; border-radius: 4px; opacity: 0; pointer-events: none; z-index: 1; }
 .bar:last-child .tip, .bar:nth-child(6) .tip { right: 0; }
 .bar:hover .tip, .bar:focus .tip { opacity: 1; }
+.phrases { display: grid; gap: 8px; }
+.phrases dt { font-weight: 600; }
+.phrases dd { margin: 0; }
 .members { display: grid; gap: 12px; }
 .members h2 { margin: 0; }
 

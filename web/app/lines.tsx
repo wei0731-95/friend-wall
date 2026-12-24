@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import type { State, Worker } from '../lib/service.ts';
 import type { SwapTarget } from './cards.tsx';
 import { ago, Modal, Move, Person, tint, type Act, type Slot } from './parts.tsx';
@@ -23,6 +23,12 @@ const rank = (w: Worker, me: number) => (w.memberId === me ? 0 : 10) + (w.state 
 /** 還沒併回主線的任務：每個一條支線，看得到開到哪一站。 */
 export function Branches({ state, act, now, slot, onSwap }: Shared & { onSwap: (t: SwapTarget) => void }) {
   const [release, setRelease] = useState<{ id: number; what: string; who: string } | null>(null);
+  const [talk, setTalk] = useState<Worker | null>(null);
+  function send(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    void act('POST', `tasks/${talk!.id}/message`, { text: new FormData(e.currentTarget).get('text') });
+    setTalk(null);
+  }
   const idle = state.board.filter((t) => t.status === 'doing' && !state.workers.some((w) => w.id === t.id));
   const workers = [...state.workers].sort((a, b) => rank(a, state.me.id) - rank(b, state.me.id));
   return (
@@ -33,7 +39,7 @@ export function Branches({ state, act, now, slot, onSwap }: Shared & { onSwap: (
       )}
       <ul className="branches">
         {workers.map((w) => (
-          <Branch key={w.id} w={w} mine={w.memberId === state.me.id} act={act} now={now} slot={slot(w.memberId)} onSwap={onSwap} onRelease={(id, what) => setRelease({ id, what, who: w.who })} />
+          <Branch key={w.id} w={w} mine={w.memberId === state.me.id} act={act} now={now} slot={slot(w.memberId)} onSwap={onSwap} onTalk={() => setTalk(w)} onRelease={(id, what) => setRelease({ id, what, who: w.who })} />
         ))}
         {idle.map((t) => (
           <li key={t.id} className={`branch ${tint(slot(t.memberId))}`}>
@@ -42,6 +48,12 @@ export function Branches({ state, act, now, slot, onSwap }: Shared & { onSwap: (
           </li>
         ))}
       </ul>
+      <Modal open={Boolean(talk)} title={`留話給 ${talk?.who ?? ''}`} onClose={() => setTalk(null)}>
+        <form key={talk?.id} className="form" onSubmit={send}>
+          <label>對方的 AI 會原文轉告，不會自己照做。這面牆上的人都看得到。<textarea name="text" rows={3} maxLength={200} required placeholder="例如：優惠碼的欄位名稱請用 coupon" /></label>
+          <div className="actions"><button type="button" onClick={() => setTalk(null)}>取消</button><button className="primary">送出</button></div>
+        </form>
+      </Modal>
       <Modal open={Boolean(release)} title={`釋出 ${release?.what ?? ''}？`} onClose={() => setRelease(null)}>
         <p>釋出後，隊友的 AI 就能改這裡。{release?.who} 的修改不會不見，但如果還沒併回主線，合併時可能要處理衝突。</p>
         <div className="actions">
@@ -64,8 +76,8 @@ function Track({ w }: { w: Worker }) {
   );
 }
 
-type BranchProps = { w: Worker; mine: boolean; act: Act; now: number; slot: number; onSwap: (t: SwapTarget) => void; onRelease: (id: number, what: string) => void };
-function Branch({ w, mine, act, now, slot, onSwap, onRelease }: BranchProps) {
+type BranchProps = { w: Worker; mine: boolean; act: Act; now: number; slot: number; onSwap: (t: SwapTarget) => void; onTalk: () => void; onRelease: (id: number, what: string) => void };
+function Branch({ w, mine, act, now, slot, onSwap, onTalk, onRelease }: BranchProps) {
   const [icon, label] = STATES[w.state];
   const byHand = w.tool === '手動修改';
   const spots = w.files.flatMap((f) => f.units.map((u) => ({ ...u, file: f.file })));
@@ -95,11 +107,13 @@ function Branch({ w, mine, act, now, slot, onSwap, onRelease }: BranchProps) {
       ))}
       {w.mutual && <p className="note wait"><strong>兩邊正在互等。</strong>請其中一邊先併回主線，或釋出自己的登記。</p>}
       {w.state === 'ready' && mine && <p className="note go">跟 AI 說「可以繼續了」，它就會接著做。</p>}
+      {w.said.map((n) => <p key={n.id} className="note"><strong>{n.who} 留話</strong>：{n.text}<span className="meta"> · {n.seen ? 'AI 已經看到' : 'AI 還沒看到'}</span></p>)}
       {w.merge && <p className={`note ${w.merge.state === 'failed' ? 'stop' : w.merge.state === 'gated' ? 'wait' : ''}`}><strong>{MERGE[w.merge.state]}</strong>{w.merge.note && `：${w.merge.note}`}</p>}
       <div className="foot">
         {mine && !w.merge && spots.length > 0 && !w.cancelled && <button className="primary" onClick={() => send('POST')}>併回主線</button>}
         {mine && w.merge?.state === 'failed' && <button className="primary" onClick={() => send('POST')}>再併一次</button>}
         {mine && w.merge && w.merge.state !== 'running' && <button className="quiet" onClick={() => send('DELETE')}>{w.merge.state === 'failed' ? '先不併' : '取消'}</button>}
+        {!mine && !byHand && <button className="small" onClick={onTalk}>留話</button>}
         <details>
           <summary>{spots.length ? `改到 ${spots.length} 個地方` : w.files.length ? `打算改 ${w.files.length} 個檔案` : '詳細'}</summary>
           <ul className="files">
@@ -153,6 +167,7 @@ export function MainLine({ state, act, now, slot }: Shared) {
                 {t.who && <Person name={t.who} slot={slot(t.memberId)} />}
                 <span className="meta">{ago(t.at, now)}{t.note && ` · ${t.note}`} · 任務 {t.id}</span>
                 <div className="choices">
+                  {t.undo && <a className="small" href={`https://github.com/${state.repo}/compare/${t.undo.diff}`} target="_blank" rel="noreferrer">看改了什麼</a>}
                   {(t.undo?.state === 'ready' || t.undo?.state === 'undone') && <button className="small" onClick={() => setTarget(t)}>{t.undo.back ? '加回來' : '還原'}</button>}
                   <Move id={t.id} title={t.title ?? String(t.id)} status="done" act={act} />
                 </div>
@@ -185,7 +200,7 @@ function UndoForm({ t, act, onClose }: { t: Task | null; act: Act; onClose: () =
     <Modal open={Boolean(t)} title={`${back ? '加回' : '還原'}「${t?.title ?? ''}」？`} onClose={onClose}>
       <p>{back ? '會把還原掉的修改重新加回主線。' : '主線會退回這個任務之前的樣子，後來其他人的修改會留著。'}會先跑檢查，沒過就不動主線。</p>
       {t?.undo && t.undo.with.length > 0 && <p className="note wait">這幾個是一起併回的，也會一起{back ? '加回來' : '還原'}：{t.undo.with.join('、')}</p>}
-      {t?.undo && t.undo.clash.length > 0 && <p className="note wait">有人正在改同一個地方：{t.undo.clash.join('、')}。{back ? '加回來' : '還原'}後，他的 AI 會收到提醒，先合併最新主線再繼續。</p>}
+      {t?.undo && t.undo.clash.length > 0 && <p className="note wait">有人正在改同一個地方：{t.undo.clash.join('、')}。{back ? '加回來' : '還原'}後，對方的 AI 會收到提醒，先合併最新主線再繼續。</p>}
       <p className="meta">{back ? '' : '之後可以再加回來。'}大家的電腦會自動更新，手上還沒存好的修改不會動。</p>
       <div className="actions">
         <button onClick={onClose}>取消</button>

@@ -145,6 +145,9 @@ async function route(req: Request): Promise<Response> {
     case 'DELETE tasks/:id/merge':
       await wall.setMerge(db, id, me, req.method === 'POST');
       break;
+    case 'POST tasks/:id/message':
+      await wall.leaveMessage(db, id, me, (await readBody(req)).text);
+      break;
     case 'POST tasks/:id/undo':
       await askUndo(db, id, me, (await readBody(req)).back === true);
       break;

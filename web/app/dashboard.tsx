@@ -4,13 +4,14 @@ import type { Card } from '../lib/cards.ts';
 import type { State } from '../lib/service.ts';
 import { Decisions, PlanForm, SwapForm, type SwapTarget } from './cards.tsx';
 import { Branches, MainLine } from './lines.tsx';
-import { Emblem, Modal, type Act } from './parts.tsx';
+import { Emblem, lasting, Modal, type Act } from './parts.tsx';
 import { Connect, InviteFriend } from './setup.tsx';
-import { Avoided, AwayNews, Logout, Members, Todos } from './side.tsx';
+import { Avoided, AwayNews, Logout, Members, Phrases, Todos } from './side.tsx';
 
 const FAST = 4000;
 const SLOW = 20_000;
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 
 /** 看著畫面時每 4 秒更新。切到背景、放著 10 分鐘沒動，或沒有 AI 在做又放著 2 分鐘，就放慢，省下雲端用量。 */
 function useLive(initial: State) {
@@ -97,17 +98,23 @@ function useLive(initial: State) {
 
 type Need = { id: string; title: string; body: string; href: string };
 
-/** 輪到自己處理的事：投票、幫忙、可以繼續了、停下來等、沒併成功、沒還原成功。 */
+/** 輪到自己處理的事：投票、幫忙、有人在等、留話、可以繼續了、停下來等、沒併成功、放太久、沒還原成功。 */
 function needs(state: State): Need[] {
+  const now = Date.parse(state.now);
   const mine = state.workers.filter((w) => w.memberId === state.me.id);
   const of = (title: string, list: typeof mine, say: (w: (typeof mine)[number]) => string) =>
     list.map((w) => ({ id: `${title}-${w.id}`, title, body: `${w.title ?? w.tool}：${say(w)}`, href: `#task-${w.id}` }));
   return [
     ...state.cards.filter((c) => c.status === 'open' && ((c.canVote && c.myChoice === null) || (c.kind === 'help' && c.memberId !== state.me.id && !c.helper)))
       .map((c) => ({ id: `card-${c.id}-${c.version}`, title: c.kind === 'help' ? `${c.who} 需要幫忙` : '等你決定', body: c.title, href: `#card-${c.id}` })),
+    ...state.workers.flatMap((w) => w.waitingFor.filter((b) => b.who === state.me.name && w.memberId !== state.me.id)
+      .map((b) => ({ id: `wanted-${b.id}`, title: `${w.who} 在等你`, body: `${b.file} 的 ${b.label} 做好的話先併回主線，對方就能繼續`, href: `#task-${b.task}` }))),
+    ...mine.flatMap((w) => w.said.filter((n) => !n.seen).map((n) => ({ id: `said-${n.id}`, title: `${n.who} 留話`, body: n.text, href: `#task-${w.id}` }))),
     ...of('可以繼續了', mine.filter((w) => w.state === 'ready'), () => '跟 AI 說一聲就能接著做'),
     ...of('AI 停下來等', mine.filter((w) => w.state === 'blocked'), (w) => (w.waitingFor[0] ? `等 ${w.waitingFor[0].who} 先改完 ${w.waitingFor[0].file}` : '等隊友先改完')),
     ...of('沒有併回主線', mine.filter((w) => w.merge?.state === 'failed'), (w) => w.merge!.note ?? '看看原因'),
+    ...of('還沒併回主線', mine.filter((w) => !w.merge && !w.cancelled && w.state !== 'working' && now - Date.parse(w.lastActiveAt) > DAY && w.files.some((f) => f.units.length)),
+      (w) => `放了 ${lasting(w.lastActiveAt, now)}，隊友改到同一處會被擋。做好就併回，不要了就請 AI 改回來`),
     ...state.board.filter((t) => t.undo?.state === 'failed' && t.undo.who === state.me.name)
       .map((t) => ({ id: `undo-${t.id}`, title: `沒有${t.undo!.back ? '加回來' : '還原'}`, body: `${t.title ?? `任務 ${t.id}`}：${t.undo!.note ?? ''}`, href: `#task-${t.id}` })),
   ];
@@ -206,7 +213,8 @@ export default function Dashboard({ initial }: { initial: State }) {
         </div>
         <div className="stack side">
           <Todos {...shared} />
-          <Avoided data={state.avoided} now={now} />
+          <Avoided {...shared} />
+          <Phrases />
           <Members {...shared} onConnect={() => setConnecting(true)} />
         </div>
       </main>

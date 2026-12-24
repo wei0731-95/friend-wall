@@ -50,6 +50,9 @@ export const describeTask = (r: Row) => `${r.who} 的 ${TOOL_NAMES[r.tool] ?? r.
 export const where = (r: Row) =>
   `${r.file} 的 ${unitLabel({ unit: r.unit, start: r.line_start, end: r.line_end })}`;
 
+/** 「有人在等你」的通知，同一個人等同一個任務只說一次 */
+export const wanted = (blocked: number) => `wanted:${blocked}`;
+
 const FREED: Record<string, (what: string, who: string) => string> = {
   merged: (what, who) => `${who} 已經把 ${what} 併回主線，可以繼續了。改之前先把最新主線合併進你的分支。`,
   manual: (what, who) => `${what} 已被手動釋出，可以改了。但 ${who} 可能還有沒併回主線的修改，合併時要留意。`,
@@ -70,6 +73,7 @@ export async function settleBlocks(q: Query, reason: string) {
     const over = ['done', 'archived'].includes(b.blocked_status);
     if (!over && open.some((c) => c.task_id === b.blocker_task && overlaps(asUnit(c), asUnit(b)))) continue;
     await q(`update wall.blocks set resolved_at = now() where id = $1`, [b.id]);
+    await q(`delete from wall.notices where task_id = $1 and key = $2 and delivered_at is null`, [b.blocker_task, wanted(b.blocked_task)]);
     if (over) continue;
     const text = (FREED[reason] ?? FREED.other)(where(b), describeTask(b));
     await notify(q, b.blocked_task, `free:${b.id}:${b.attempts}`, text);

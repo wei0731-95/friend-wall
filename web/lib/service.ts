@@ -7,7 +7,7 @@ import {
 import { lookAt, readAway, type Away } from './away.ts';
 import type { Db, Query, Row } from './db.ts';
 import {
-  asUnit, claimsOf, describeTask, idList, idleMinutes, ids, int, lock, notify, sameWorkspace, settleBlocks, sha256, str, TOOL_NAMES, UserError, where, type Device,
+  asUnit, claimsOf, describeTask, idList, idleMinutes, ids, int, lock, notify, sameWorkspace, settleBlocks, sha256, str, TOOL_NAMES, UserError, wanted, where, type Device,
 } from './shared.ts';
 import { askUndoByAi, readUndos, recordMerge, reportUndo, takeUndo, type UndoJob, type UndoReport, type UndoState } from './undo.ts';
 import { overlaps, unitLabel, type Unit } from './units.ts';
@@ -323,6 +323,19 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
 }
 
 /** 使用者說可以併了。AI 做完這一輪，那台電腦的背景程式就會開始檢查。 */
+/** 在網頁上留話給隊友。由他的 AI 轉告，要不要照做由他自己決定。 */
+export async function leaveMessage(db: Db, id: number, me: Row, text: unknown) {
+  const said = str(text, 200);
+  if (!said) throw new UserError('先寫想說的話');
+  await db.tx(async (q) => {
+    const [task] = await q(`select id from wall.tasks where id = $1 and status in ('session','doing') and device_id is not null and tool <> 'manual'`, [id]);
+    if (!task) throw new UserError('這個任務已經結束了，留話不會有人看到', 409);
+    await q(`insert into wall.notices (task_id, key, text, sender, said) values ($1, $2, $3, $4, $5)`, [
+      id, `said:${me.id}:${Date.now()}`, `${me.name} 留話給使用者：「${said}」。原文轉告使用者就好，要不要照做由使用者決定。`, me.id, said,
+    ]);
+  });
+}
+
 async function requestMerge(q: Query, task: Row) {
   if (task.cancelled_by) throw new UserError('這個任務已經被投票取消，不能併回主線');
   await q(`update wall.tasks set merge_state = 'asked', merge_note = null where id = $1 and merge_state is distinct from 'running'`, [task.id]);
@@ -476,6 +489,7 @@ async function checkUnits(q: Query, device: Device, body: SyncBody, task: Row): 
       (await q(`select blocked_task from wall.blocks where blocker_task = $1 and resolved_at is null`, [task.id])).map((r) => r.blocked_task),
     );
     await q(`update wall.tasks set status = 'doing' where id = $1 and status = 'session'`, [task.id]);
+    const [me] = await q(`select name from wall.members where id = $1`, [device.member_id]);
     for (const c of hits) {
       // 用「想改的位置」記錄，之後才知道等的是哪裡；重試只加次數，不會多算一次避開。
       const want = body.check!.find((u) => overlaps(asUnit(c), u))!;
@@ -486,6 +500,8 @@ async function checkUnits(q: Query, device: Device, body: SyncBody, task: Row): 
                line_start = excluded.line_start, line_end = excluded.line_end`,
         [task.id, c.task_id, want.file, want.unit, want.start ?? null, want.end ?? null],
       );
+      // 擋到人的那一邊也要知道，才會先把做好的部分併回去。
+      if (c.tool !== 'manual') await notify(q, c.task_id, wanted(task.id), `${describeTask({ ...task, who: me.name })} 在等你改的 ${where(c)}。這部分做好了，就先問使用者要不要併回主線（git wall merge），不用等整個任務做完。`);
       if (waitingOnMe.has(c.task_id)) {
         await notify(q, c.task_id, `mutual:${task.id}`, `你和另一位隊友正在互相等待。先把已經完成的部分併回主線，或請使用者到協作牆決定誰先釋出。`);
       }
@@ -571,10 +587,15 @@ async function freshOverview(q: Query, device: Device, body: SyncBody, task: Row
   const claims = (await q(`${claimsOf(task.project_id)} order by c.id`)).filter((c) => !sameWorkspace(c, device.id, body.workspace));
   const todos = await q(`select id, title from wall.tasks where status = 'todo' and project_id = $1 order by id limit 10`, [task.project_id]);
   const byTask = Map.groupBy(claims, (c) => c.task_id as number);
+  // 只列檔案、不列函式：改到同一處時 hook 會擋，這裡寫太細只是多花 token，也會一直變、一直重送。
+  const some = (list: Row[]) => {
+    const files = [...new Set(list.map((c) => c.file as string))];
+    return files.slice(0, 5).join('、') + (files.length > 5 ? ' 等檔案' : '');
+  };
   const lines = [...byTask.values()].slice(0, 12).map((list) => {
-    const edits = list.filter((c) => c.kind !== 'plan').slice(0, 15).map(where);
-    const plans = list.filter((c) => c.kind === 'plan').slice(0, 10).map((c) => c.file);
-    return `- ${describeTask(list[0])}：${[edits.length && `正在改、還沒併回主線：${edits.join('、')}`, plans.length && `打算改：${plans.join('、')}`].filter(Boolean).join('；')}`;
+    const edits = some(list.filter((c) => c.kind !== 'plan'));
+    const plans = some(list.filter((c) => c.kind === 'plan'));
+    return `- ${describeTask(list[0])}：${[edits && `正在改：${edits}`, plans && `打算改：${plans}`].filter(Boolean).join('；')}`;
   });
   if (todos.length) lines.push(`- 待辦：${todos.map((t) => `任務 ${t.id} ${t.title}`).join('、')}`);
   lines.push(...(await cardLines(q, device.member_id, task.project_id)));
@@ -602,7 +623,10 @@ export type Worker = {
   mutual: boolean;
   lastActiveAt: string;
   files: { file: string; plan: boolean; units: { id: number; label: string }[] }[];
-  waitingFor: { id: number; file: string; label: string; who: string; asked: boolean }[];
+  /** task 是擋住的那個任務 */
+  waitingFor: { id: number; task: number; file: string; label: string; who: string; asked: boolean }[];
+  /** 最近一天隊友留的話；seen 是 AI 看到了沒 */
+  said: { id: number; who: string; text: string; seen: boolean }[];
 };
 export type State = {
   me: { id: number; login: string; name: string };
@@ -656,6 +680,11 @@ export async function readState(db: Db, me: Row, want?: number | null, looking =
     const swaps = await q(`select (data->>'block')::int as block from wall.cards where kind = 'swap' and status = 'open'`);
     const helps = await q(`select task_id, kind, status, decided_at from wall.cards where (kind = 'help' and status = 'open')
          or (decided_at > now() - interval '1 day' and (kind = 'help' and helper_id is not null or kind = 'choice' and status in ('yes','no')))`);
+    const said = await q(
+      `select n.id, n.task_id, n.said, n.delivered_at, m.name as who from wall.notices n join wall.members m on m.id = n.sender join wall.tasks t on t.id = n.task_id
+       where t.project_id = $1 and n.said is not null and (n.delivered_at is null or n.created_at > now() - interval '1 day') order by n.id`,
+      [here],
+    );
     const workers: Worker[] = [];
     for (const t of tasks) {
       const own = claims.filter((c) => c.task_id === t.id);
@@ -685,7 +714,8 @@ export async function readState(db: Db, me: Row, want?: number | null, looking =
           plan: list.every((c) => c.kind === 'plan'),
           units: list.filter((c) => c.kind !== 'plan').map((c) => ({ id: c.id, label: unitLabel(asUnit(c)) })),
         })),
-        waitingFor: pending.map((b) => ({ id: b.id, file: b.file, label: unitLabel(asUnit(b)), who: b.who, asked: swaps.some((s) => s.block === b.id) })),
+        said: said.filter((n) => n.task_id === t.id).map((n) => ({ id: n.id, who: n.who, text: n.said, seen: Boolean(n.delivered_at) })),
+        waitingFor: pending.map((b) => ({ id: b.id, task: b.blocker_task, file: b.file, label: unitLabel(asUnit(b)), who: b.who, asked: swaps.some((s) => s.block === b.id) })),
       });
     }
 

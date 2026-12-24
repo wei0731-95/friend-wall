@@ -201,6 +201,9 @@ export const SCHEMA = [
     updated_at timestamptz not null default now()
   )`,
   `create unique index if not exists undos_open on wall.undos (project_id) where state in ('asked','running')`,
+  // 隊友在網頁上留的話：text 是 AI 看到的整句，said 是原文
+  `alter table wall.notices add column if not exists sender int references wall.members(id)`,
+  `alter table wall.notices add column if not exists said text`,
   // AI 寫給隊友看的白話說明
   `alter table wall.tasks add column if not exists summary text`,
   // 函式的參數或回傳也改了，用到它的人要注意

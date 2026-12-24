@@ -39,6 +39,9 @@ test('做完的說明會出現在完成的任務上，也看得到可以還原',
   await mergeAs(ben, '登入改名字', () => ben.edit('src/auth.js', "  return user === 'a';", "  return user === 'ben';"), '登入現在只認 ben。\n打開登入頁輸入 ben 試試。');
   const task = await board('登入改名字');
   assert.equal(task.summary, '登入現在只認 ben。 打開登入頁輸入 ben 試試。');
+  assert.match(ben.git('log', '-4', '--format=%B', 'origin/main'), /登入現在只認 ben/);
+  assert.match(task.undo!.diff, /^[0-9a-f]{40}\.\.\.[0-9a-f]{40}$/);
+  assert.equal(task.undo!.diff.slice(43), ben.git('rev-parse', 'origin/main'));
   assert.deepEqual([task.status, task.undo!.state, task.undo!.back, task.undo!.with, task.undo!.clash], ['done', 'ready', false, [], []]);
 });
 

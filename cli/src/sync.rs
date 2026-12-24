@@ -17,9 +17,21 @@ use std::time::{Duration, UNIX_EPOCH};
 pub fn agent(ms: u64) -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_millis(ms))).http_status_as_error(false).build().into()
 }
+/// 整個程式共用一個，才能重複使用已經連好的連線。
+static SHARED: LazyLock<ureq::Agent> = LazyLock::new(|| agent(5000));
+
+/// 先在旁邊把加密連線接好，算完要改哪裡時就能直接送出。沒接好也沒關係，到時會自己再連。
+pub fn warm(server: &str) {
+    let url = format!("{server}/bin/manifest.json");
+    std::thread::spawn(move || {
+        if let Ok(mut res) = SHARED.get(&url).call() {
+            let _ = res.body_mut().read_to_vec();
+        }
+    });
+}
 
 pub fn post<T: DeserializeOwned>(server: &str, route: &str, body: &Value, token: Option<&str>, ms: u64) -> Res<T> {
-    let mut req = agent(ms).post(format!("{server}/api/cli/{route}"));
+    let mut req = SHARED.post(format!("{server}/api/cli/{route}")).config().timeout_global(Some(Duration::from_millis(ms))).build();
     if let Some(token) = token {
         req = req.header("authorization", format!("Bearer {token}"));
     }

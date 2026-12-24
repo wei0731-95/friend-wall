@@ -106,7 +106,12 @@ fn steps(repo: &Repo, config: &Config, say: Say) -> Res<Outcome> {
     if !unsaved.is_empty() {
         let title = sync(repo, config, Extra::watch(0))?.and_then(|a| a.title).unwrap_or("更新".into());
         git(root, &["add", "-A"]);
-        let saved = try_git(root, &["commit", "-m", &title], Opts { secs: 300, ..Default::default() });
+        let state = space(root);
+        let mut args = vec!["commit", "-m", &title];
+        let summary = state.text("summary");
+        args.extend(summary.iter().flat_map(|s| ["-m", s.as_str()]));
+        let saved = try_git(root, &args, Opts { secs: 300, ..Default::default() });
+        state.remove("summary");
         if !saved.ok {
             return Ok(fail(format!("存檔（commit）沒有成功：{}", saved.err.lines().last().unwrap_or("請在終端機執行 git commit 看原因"))));
         }

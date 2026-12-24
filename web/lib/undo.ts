@@ -15,6 +15,8 @@ export type UndoState = {
   with: string[];
   /** 隊友正在改同一個地方，還原後他們合併時會衝突 */
   clash: string[];
+  /** 最後一次併回前後的版本，在 GitHub 上看改了什麼 */
+  diff: string;
 };
 
 /** 電腦做到一半關掉，就不會再回報了。 */
@@ -132,7 +134,7 @@ const SAME_SPOT = `(c.unit = o.unit or c.unit = '*' or o.unit = '*')`;
 /** 任務牆上每個任務的還原狀態。沒有紀錄的（例如自己用 Git 推的）就沒有。 */
 export async function readUndos(q: Query, project: number): Promise<Map<number, UndoState>> {
   const merged = await q(
-    `select c.task_id, bool_and(m.undone_at is not null) as undone,
+    `select c.task_id, bool_and(m.undone_at is not null) as undone, (array_agg(m.from_sha || '...' || m.to_sha order by m.id desc))[1] as diff,
        (select string_agg(distinct coalesce(t.title, '任務 ' || t.id), '；') from wall.claims x join wall.tasks t on t.id = x.task_id
          where x.merge_id = any(array_agg(m.id)) and x.task_id <> c.task_id) as others
      from wall.claims c join wall.merges m on m.id = c.merge_id where m.project_id = $1 and m.created_at > now() - interval '14 days' group by c.task_id`,
@@ -158,6 +160,7 @@ export async function readUndos(q: Query, project: number): Promise<Map<number, 
         back: open ? open.back : row.undone,
         note: open?.lost ? '那台電腦沒有回報' : open?.note ?? null,
         who: last?.who ?? null,
+        diff: row.diff,
         with: row.others?.split('；') ?? [],
         clash: clashes.filter((c) => c.task_id === row.task_id).map((c) => `${c.who} 的 ${c.file}`),
       }];
