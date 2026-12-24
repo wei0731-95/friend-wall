@@ -44,6 +44,10 @@ npm run dev
 
 登入只確認「你是哪個 GitHub 帳號」，不要求任何 repo 權限。
 
+**卡住時**
+- 登入後說「GitHub 不接受這個網站的登入設定」：`GITHUB_CLIENT_SECRET` 貼錯了，重新產生一組貼上，再重新部署。
+- Vercel 顯示 Deployment Blocked：commit 的 email 沒有登記在你的 GitHub 帳號，免費方案會擋。用 `git config user.email` 改成 GitHub → Settings → Emails 裡的 noreply 信箱，再推一次。
+
 ## 每個人加入
 
 1. 已經在裡面的人，在「成員和電腦」輸入朋友的 GitHub 帳號。
