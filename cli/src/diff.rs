@@ -20,6 +20,9 @@ pub struct Unit {
     /// L 專用：改完後的行數
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lines: Option<usize>,
+    /// 函式的名稱、參數或回傳也變了（或整個刪掉），不只是裡面的做法
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sig: bool,
 }
 impl Unit {
     pub fn label(&self) -> String {
@@ -73,7 +76,8 @@ pub fn changed_units(file: &str, before: Option<&str>, after: Option<&str>) -> V
     for name in a.symbols.keys().chain(b.symbols.keys().filter(|k| !a.symbols.contains_key(*k))) {
         let (x, y) = (a.symbols.get(name), b.symbols.get(name));
         if x.map(|t| normal(t)) != y.map(|t| normal(t)) {
-            units.push(unit(name, Some(y.map_or(GONE.into(), |t| hash(t)))));
+            let sig = a.heads.get(name).is_some_and(|old| b.heads.get(name) != Some(old));
+            units.push(Unit { sig, ..unit(name, Some(y.map_or(GONE.into(), |t| hash(t)))) });
         }
     }
     units.extend(changed_lines(file, &a, &b));
@@ -112,7 +116,7 @@ fn changed_lines(file: &str, a: &Outline, b: &Outline) -> Vec<Unit> {
         // 純新增沒有舊的行，用插入點前一行的位置代表。
         let start = old.first().or(from.checked_sub(1).and_then(|i| a.rest.get(i))).map_or(1, |l| l.0);
         let new: Vec<&str> = new.iter().map(|s| s.trim_end()).collect();
-        units.push(Unit { file: file.into(), unit: "L".into(), start: Some(start), end: Some(old.last().map_or(start, |l| l.0)), lines: Some(added), hash: chunk_hash(&new) });
+        units.push(Unit { file: file.into(), unit: "L".into(), start: Some(start), end: Some(old.last().map_or(start, |l| l.0)), lines: Some(added), hash: chunk_hash(&new), sig: false });
     }
     units
 }
@@ -200,7 +204,7 @@ pub fn is_on_main(file: &str, main: Option<&str>, unit: &str, want: &str, lines:
     if unit == "*" {
         return hash(&main) == want;
     }
-    let Outline { symbols, rest } = outline(file, &main);
+    let Outline { symbols, rest, .. } = outline(file, &main);
     if unit != "L" {
         return symbols.get(unit).map_or(want == GONE, |t| hash(t) == want);
     }

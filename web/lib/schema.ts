@@ -173,4 +173,44 @@ export const SCHEMA = [
     expires_at timestamptz not null
   )`,
   `alter table wall.members add column if not exists github_id bigint`,
+
+  // 每次併回主線前後的版本，之後要還原才知道是哪一段
+  `create table if not exists wall.merges (
+    id serial primary key,
+    project_id int not null references wall.projects(id),
+    member_id int not null references wall.members(id),
+    from_sha text not null,
+    to_sha text not null,
+    note text,
+    created_at timestamptz not null default now(),
+    undone_at timestamptz
+  )`,
+  `alter table wall.claims add column if not exists merge_id int references wall.merges(id)`,
+  `create index if not exists claims_merge on wall.claims (merge_id) where merge_id is not null`,
+  // 還原（back 是加回來）。一個專案同時只做一個。
+  `create table if not exists wall.undos (
+    id serial primary key,
+    project_id int not null references wall.projects(id),
+    task_id int not null references wall.tasks(id),
+    member_id int not null references wall.members(id),
+    device_id int references wall.devices(id),
+    back boolean not null default false,
+    state text not null default 'asked' check (state in ('asked','running','failed','done')),
+    note text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  )`,
+  `create unique index if not exists undos_open on wall.undos (project_id) where state in ('asked','running')`,
+  // AI 寫給隊友看的白話說明
+  `alter table wall.tasks add column if not exists summary text`,
+  // 函式的參數或回傳也改了，用到它的人要注意
+  `alter table wall.claims add column if not exists signature boolean not null default false`,
+  // 上次看這個專案是什麼時候；away_from 有值就顯示「你不在時發生的事」
+  `create table if not exists wall.visits (
+    member_id int not null references wall.members(id),
+    project_id int not null references wall.projects(id),
+    seen_at timestamptz not null default now(),
+    away_from timestamptz,
+    primary key (member_id, project_id)
+  )`,
 ];

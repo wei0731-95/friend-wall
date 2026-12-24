@@ -2,8 +2,10 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { baseUrl, cookie, dataDir, githubLogin, githubLoginUrl, isLocal, isLoopback, missingConfig, readCookie, safeNext, sign, verify } from './auth.ts';
 import * as cards from './cards.ts';
+import { markRead } from './away.ts';
 import { openDb, type Db, type Row } from './db.ts';
 import * as wall from './service.ts';
+import { askUndo, dropUndo } from './undo.ts';
 
 const SESSION = 'wall_session';
 const STATE = 'wall_state';
@@ -143,6 +145,15 @@ async function route(req: Request): Promise<Response> {
     case 'DELETE tasks/:id/merge':
       await wall.setMerge(db, id, me, req.method === 'POST');
       break;
+    case 'POST tasks/:id/undo':
+      await askUndo(db, id, me, (await readBody(req)).back === true);
+      break;
+    case 'DELETE tasks/:id/undo':
+      await dropUndo(db, id);
+      break;
+    case 'POST away/read':
+      await markRead(db, me, needProject());
+      break;
     case 'POST cards':
       await cards.createPlan(db, me, needProject(), await readBody(req));
       break;
@@ -188,5 +199,5 @@ async function route(req: Request): Promise<Response> {
     default:
       throw new wall.UserError('找不到', 404);
   }
-  return json(await wall.readState(db, me, project));
+  return json(await wall.readState(db, me, project, searchParams.has('look')));
 }

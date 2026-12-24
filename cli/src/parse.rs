@@ -1,6 +1,6 @@
 //! 找出檔案裡有哪些函式、方法、class 和最上層變數。
 use indexmap::IndexMap;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::{Language, Node, Parser};
 
 struct Sym {
@@ -8,9 +8,12 @@ struct Sym {
     text: String,
     start: usize,
     end: usize,
+    head: String,
 }
 pub struct Outline {
     pub symbols: IndexMap<String, String>,
+    /// 函式本體之前的部分：名稱、參數、回傳型別
+    pub heads: HashMap<String, String>,
     /// 不屬於任何函式、class、變數的行（行號從 1 開始），不含 import
     pub rest: Vec<(usize, String)>,
 }
@@ -29,6 +32,7 @@ fn grammar(file: &str) -> Option<(&'static str, Language)> {
 /// 看不懂的語言就全部當成一般的行。
 pub fn outline(file: &str, text: &str) -> Outline {
     let mut symbols: IndexMap<String, String> = IndexMap::new();
+    let mut heads: HashMap<String, String> = HashMap::new();
     let mut covered = HashSet::new();
     let tree = grammar(file).and_then(|(kind, language)| {
         let mut parser = Parser::new();
@@ -44,6 +48,9 @@ pub fn outline(file: &str, text: &str) -> Outline {
         }
         for s in w.out {
             covered.extend(s.start..=s.end);
+            if !s.head.is_empty() {
+                *heads.entry(s.unit.clone()).or_default() += &s.head;
+            }
             symbols.entry(s.unit).and_modify(|t| *t = format!("{t}\n{}", s.text)).or_insert(s.text);
         }
         for (from, to) in w.imports {
@@ -51,7 +58,7 @@ pub fn outline(file: &str, text: &str) -> Outline {
         }
     }
     let rest = text.split('\n').enumerate().map(|(i, t)| (i + 1, t.to_string())).filter(|(n, _)| !covered.contains(n)).collect();
-    Outline { symbols, rest }
+    Outline { symbols, heads, rest }
 }
 
 const FUNCTIONS: [&str; 6] = ["function_declaration", "generator_function_declaration", "function_expression", "arrow_function", "generator_function", "function_signature"];
@@ -116,7 +123,21 @@ impl<'s> Walk<'s> {
     }
     fn add_text(&mut self, unit: String, node: Node, text: String) {
         let (start, end) = Self::span(node);
-        self.out.push(Sym { unit, text, start, end });
+        let head = if unit.starts_with("S:") { self.head(node) } else { String::new() };
+        self.out.push(Sym { unit, text, start, end, head });
+    }
+    /// 找不到本體的（例如巨集）就是空的，不猜。
+    fn head(&self, node: Node) -> String {
+        let mut at = node;
+        loop {
+            if let Some(body) = field(at, "body") {
+                return self.src[node.start_byte()..body.start_byte()].split_whitespace().collect::<Vec<_>>().join(" ");
+            }
+            let inner = ["declaration", "definition", "value", "right"].iter().find_map(|f| field(at, f));
+            let inner = inner.or_else(|| kids(field(at, "arguments").unwrap_or(at)).into_iter().find(|k| FUNCTIONS.contains(&k.kind()) || matches!(k.kind(), "variable_declarator" | "assignment_expression")));
+            let Some(inner) = inner else { return String::new() };
+            at = inner;
+        }
     }
     fn import(&mut self, node: Node) {
         self.imports.push((node.start_position().row + 1, node.end_position().row + 1));

@@ -28,6 +28,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ e
   }
   const { db, me } = await visitor();
   const { error, project } = await searchParams;
-  if (me) return <Dashboard initial={await readState(db, me, Number(project) || null)} />;
+  if (me) return <Dashboard initial={await readState(db, me, Number(project) || null, true)} />;
   return <Login local={isLocal()} error={error ? ERRORS[error] : undefined} />;
 }

@@ -13,6 +13,8 @@ export type Unit = {
   hash?: string | null;
   /** L 專用：改完後的行數 */
   lines?: number | null;
+  /** 函式的名稱、參數或回傳也變了，不只是裡面的做法 */
+  sig?: boolean;
 };
 
 // Git 合併時，緊鄰的修改也會衝突，所以行號前後各多算一行。

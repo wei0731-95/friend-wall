@@ -14,6 +14,7 @@ mod stuck;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod undo;
 mod update;
 mod watch;
 
@@ -26,6 +27,7 @@ use std::path::Path;
 const HELP: &str = "協作牆小程式
 
   git wall merge         把這個資料夾的修改併回主線（自動存檔、檢查、合併、推上 GitHub）
+  git wall undo 編號     還原已經併回主線的任務，不寫編號就是你最近的一個
   git wall status        檢查設定，並馬上同步一次
   git wall connect       把這台電腦接上協作牆
   git wall init          重新產生專案裡的設定檔
@@ -34,6 +36,7 @@ const HELP: &str = "協作牆小程式
 
 給 AI 用的：
   git wall start \"任務名稱\" --files 檔案1,檔案2
+  git wall done \"改了什麼、怎麼試\"
   git wall help \"問題\" --option \"做法一\" --option \"做法二\"
   git wall card 編號 \"說明\" --reason \"原因\"
   git wall plan \"改成什麼\" --reason \"原因\"";
@@ -62,7 +65,13 @@ fn run(args: &[&str]) -> Res<bool> {
             connect::connect(server, option("--repo"), option("--name").map(Into::into))?;
         }
         "merge" if by_person(rest) => return merge_now(),
-        "start" | "card" | "plan" | "merge" => note(command, rest)?,
+        "start" | "card" | "plan" | "merge" | "done" => note(command, rest)?,
+        "undo" => {
+            note(command, rest)?;
+            if by_person(rest) {
+                watch::hurry(&setup::need_repo()?.root);
+            }
+        }
         "help" if !rest.is_empty() => note(command, rest)?,
         "init" => {
             let repo = setup::need_repo()?;
@@ -116,12 +125,14 @@ fn note(command: &str, args: &[&str]) -> Res<()> {
             "--reason" => a.reason = next().into(),
             "--urgent" => a.urgent = true,
             "--todo" => a.todo = number(next()),
-            word if command == "card" && a.id.is_none() && number(word).is_some() => a.id = number(word),
+            "--now" => {}
+            "--back" => a.urgent = true,
+            word if ["card", "undo"].contains(&command) && a.id.is_none() && number(word).is_some() => a.id = number(word),
             word => words.push(word),
         }
     }
     a.title = words.join(" ").trim().into();
-    if a.title.is_empty() && a.todo.is_none() && command != "merge" {
+    if a.title.is_empty() && a.todo.is_none() && !["merge", "undo"].contains(&command) {
         return Err(stop(format!("用法：git wall {command} \"一句話說明\"")));
     }
     let done = match command {
@@ -129,6 +140,8 @@ fn note(command: &str, args: &[&str]) -> Res<()> {
         "help" => "已請隊友幫忙：",
         "card" => "已更新卡片：",
         "plan" => "已提議改計劃：",
+        "done" => "已記下說明：",
+        "undo" => "已收到，會在背景進行，結果顯示在協作牆",
         _ => "已收到，結束這一輪後開始",
     };
     let what = if a.title.is_empty() { a.todo.map_or(String::new(), |n| format!("任務 {n}")) } else { a.title.clone() };

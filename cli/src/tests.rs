@@ -320,3 +320,27 @@ fn 認得同一個指令和接了tail的失敗() {
     assert!(!looks_failed("cargo test", &json!("test result: ok. 5 passed; 0 failed; 0 ignored")));
     assert!(!looks_failed("cat notes.txt", &json!("3 failed")));
 }
+
+#[test]
+fn 分得出是改參數還是改做法() {
+    let sig = |file: &str, a: &str, b: &str| changed_units(file, Some(a), Some(b)).into_iter().filter(|u| u.sig).map(|u| u.unit).collect::<Vec<_>>();
+    assert_eq!(sig("a.rs", "pub fn f(a: u32) -> u32 {\n    a\n}\n", "pub fn f(a: u32) -> u32 {\n    a + 1\n}\n"), Vec::<String>::new());
+    assert_eq!(sig("a.rs", "impl X {\n    fn f(&self) {}\n}\n", "impl X {\n    fn f(&self, b: u8) {}\n}\n"), ["S:X.f"]);
+    assert_eq!(sig("a.ts", "export const f = (a: string) => a;\n", "export const f = (a: string, b = 1) => a;\n"), ["S:f"]);
+    assert_eq!(sig("a.ts", "export const f = memo(function (a) {\n  return a;\n});\n", "export const f = memo(function (a) {\n  return 1;\n});\n"), Vec::<String>::new());
+    assert_eq!(sig("a.js", "class A {\n  go(a) {\n    return a;\n  }\n}\n", "class A {\n  go(a, b) {\n    return a;\n  }\n}\n"), ["S:A.go"]);
+    assert_eq!(sig("a.py", "@app.get('/')\ndef home(a):\n    return a\n", "@app.get('/')\ndef home(a, b):\n    return a\n"), ["S:home"]);
+    assert_eq!(sig("a.py", "def f(a):\n    return a\n", "x = 1\n"), ["S:f"]); // 整個刪掉
+    assert_eq!(sig("a.py", "x = 1\n", "def f(a):\n    return a\n"), Vec::<String>::new()); // 新加的，還沒有人用
+}
+
+#[test]
+fn 看得出新寫的內容有沒有用到某個函式() {
+    use crate::hook::uses;
+    assert!(uses("let x = login (a);", "", "login"));
+    assert!(!uses("let x = relogin(a);", "", "login"));
+    assert!(!uses("login = 1", "", "login"));
+    assert!(uses("let c = Cart::new(1);", "let c = Cart::new(1);", "Cart.new"));
+    assert!(!uses("let c = User::new(1);", "let c = User::new(1);", "Cart.new"));
+    assert!(uses("c.add(1)", "use shop::Cart;\nc.add(1)", "shop.Cart.add"));
+}

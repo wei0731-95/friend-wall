@@ -4,10 +4,12 @@ import {
   cardLines, checkMajor, cleanItems, cleanPlan, cleanText, closeHelp, markRecorded, raiseHelp, readCards, settleCards, stuck, takeRecords, writeCard,
   type Card, type CardText, type Item, type PlanEdit,
 } from './cards.ts';
+import { lookAt, readAway, type Away } from './away.ts';
 import type { Db, Query, Row } from './db.ts';
 import {
   asUnit, claimsOf, describeTask, idList, idleMinutes, ids, int, lock, notify, sameWorkspace, settleBlocks, sha256, str, TOOL_NAMES, UserError, where, type Device,
 } from './shared.ts';
+import { askUndoByAi, readUndos, recordMerge, reportUndo, takeUndo, type UndoJob, type UndoReport, type UndoState } from './undo.ts';
 import { overlaps, unitLabel, type Unit } from './units.ts';
 
 export { UserError };
@@ -43,7 +45,7 @@ export type Conflict = {
   /** 對方也正在等我：兩邊互等 */
   mutual: boolean;
 };
-export type OpenClaim = { id: number; file: string; unit: string; hash: string | null; lines: number | null; main: string | null; branch: string; mine: boolean };
+export type OpenClaim = { id: number; file: string; unit: string; hash: string | null; lines: number | null; main: string | null; branch: string; mine: boolean; who: string; sig: boolean };
 export type SyncBody = {
   repo?: string;
   event: 'start' | 'prompt' | 'tool' | 'stop' | 'end' | 'watch';
@@ -66,6 +68,12 @@ export type SyncBody = {
   fixed?: string;
   /** 使用者說可以併回主線了 */
   mergeAsked?: boolean;
+  /** 做完的白話說明 */
+  summary?: string;
+  /** 使用者跟 AI 說要還原 */
+  undo?: { task: number | null; back: boolean };
+  /** 還原做到哪 */
+  undone?: UndoReport;
   /** 併回主線做到哪 */
   report?: MergeReport;
   /** 這個工作目錄拿到最新主線了沒 */
@@ -73,7 +81,7 @@ export type SyncBody = {
   recorded?: number[];
   unrecorded?: number[];
 };
-export type MergeReport = { state: 'running' | 'gated' | 'failed' | 'merged'; note: string; help?: string };
+export type MergeReport = { state: 'running' | 'gated' | 'failed' | 'merged'; note: string; help?: string; /** 併回前後的主線版本 */ from?: string; to?: string };
 export type SyncResult = {
   decision: 'allow' | 'deny';
   conflicts: Conflict[];
@@ -96,6 +104,8 @@ export type SyncResult = {
   title: string | null;
   /** 要寫進 PLAN.md 的決定 */
   records: { id: number; text: string }[];
+  /** 要由這台電腦還原的任務 */
+  undo: UndoJob | null;
   /** 網站上小程式的版本，不一樣就會自動更新 */
   cli: string | null;
 };
@@ -107,9 +117,11 @@ function cleanUnits(list: unknown): Unit[] {
     const file = str(u?.file, 500).replaceAll('\\', '/');
     const unit = str(u?.unit, 200);
     if (!file || !/^(\*|L|[SCV]:.+)$/.test(unit)) return [];
-    return [{ file, unit, start: int(u.start), end: int(u.end), hash: str(u.hash, 64) || null, lines: int(u.lines) }];
+    return [{ file, unit, start: int(u.start), end: int(u.end), hash: str(u.hash, 64) || null, lines: int(u.lines), sig: u.sig === true }];
   });
 }
+
+const sha = (v: unknown) => (/^[0-9a-f]{40,64}$/.test(String(v)) ? String(v) : '');
 
 /** 沒動手的登記逾時就釋出。沒有排程，靠每次有人同步或看儀表時順便做。 */
 async function sweep(q: Query) {
@@ -184,7 +196,11 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
     stuck: str(input.stuck, 80),
     fixed: str(input.fixed, 80),
     report: input.report && ['running', 'gated', 'failed', 'merged'].includes(input.report.state)
-      ? { state: input.report.state, note: str(input.report.note, 300), help: str(input.report.help, 120) } : undefined,
+      ? { state: input.report.state, note: str(input.report.note, 300), help: str(input.report.help, 120), from: sha(input.report.from), to: sha(input.report.to) } : undefined,
+    summary: str(input.summary, 400),
+    undo: input.undo && { task: int(input.undo.task), back: input.undo.back === true },
+    undone: input.undone && ['running', 'failed', 'done'].includes(input.undone.state)
+      ? { id: int(input.undone.id) ?? 0, state: input.undone.state, note: str(input.undone.note, 300), main: sha(input.undone.main) } : undefined,
     place: ['latest', 'dirty', 'conflict'].includes(input.place as string) ? input.place : undefined,
     merged: ids(input.merged),
     dropped: ids(input.dropped),
@@ -218,7 +234,10 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
       if (body.scan?.main) [project.main_sha] = [body.scan.main, await q(`update wall.projects set main_sha = $2 where id = $1`, [project.id, body.scan.main])];
     }
     if (body.dropped!.length) await dropClaims(q, device, body);
+    if (body.undone) await reportUndo(q, device, body.undone);
     if (task && body.begin) task = await beginTask(q, device, body, task);
+    if (task && body.summary) await q(`update wall.tasks set summary = $2 where id = $1`, [task.id, body.summary]);
+    if (task && body.undo) await askUndoByAi(q, task, body.undo);
     if (task && body.scan) await applyScan(q, device, body, task);
     const gate = body.scan ? await checkMajor(q, project.id, device, body, task, body.scan.items!, body.scan.plan ?? null) : null;
     if (task) {
@@ -279,6 +298,7 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
        from wall.tasks where device_id = $1 and workspace = $2 and status in ('session','doing')`,
       [device.id, body.workspace, idleMinutes() * 60, body.event === 'watch' ? null : task?.id ?? null],
     );
+    const undo = body.event === 'watch' && !body.undone ? await takeUndo(q, project.id, device) : null;
     return {
       decision: conflicts.length ? 'deny' : 'allow',
       conflicts,
@@ -288,14 +308,15 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
       needsTitle: Boolean(task && !task.title),
       claims: open
         .filter((c) => c.kind === 'edit')
-        .map((c) => ({ id: c.id, file: c.file, unit: c.unit, hash: c.hash, lines: c.line_count, main: c.main_sha, branch: c.branch, mine: sameWorkspace(c, device.id, body.workspace) })),
+        .map((c) => ({ id: c.id, file: c.file, unit: c.unit, hash: c.hash, lines: c.line_count, main: c.main_sha, branch: c.branch, mine: sameWorkspace(c, device.id, body.workspace), who: describeTask(c), sig: c.signature })),
       main: project.main_sha ?? null,
-      busy: mine.some((c) => c.kind !== 'plan') || waiting.length > 0 || Boolean(now.pending),
+      busy: mine.some((c) => c.kind !== 'plan') || waiting.length > 0 || Boolean(now.pending) || Boolean(undo),
       working: Boolean(now.working),
       gate,
       merge: body.event === 'watch' && Boolean(now.asked) && !now.working,
       title: (body.event === 'watch' && (await changedBy(q, device, body.workspace))) || (task?.title ?? null),
       records: body.event === 'watch' ? await takeRecords(q, project.id) : [],
+      undo,
       cli: cliVersion(),
     };
   });
@@ -313,6 +334,7 @@ async function reportMerge(q: Query, task: Row, report: MergeReport): Promise<Ro
     `update wall.tasks set merge_state = $3, merge_note = $4 where device_id = $1 and workspace = $2 and status in ('session','doing')`,
     [task.device_id, task.workspace, report.state, report.note],
   );
+  if (report.state === 'merged' && report.from && report.to) await recordMerge(q, task, report.from, report.to, report.note);
   if (report.state === 'merged') await closeHelp(q, task.id, '已經併回主線', (data) => data.merge);
   if (report.state === 'failed') {
     if (report.help) await raiseHelp(q, task, { title: report.help, detail: report.note, data: { merge: true } });
@@ -392,9 +414,9 @@ async function adoptOrphans(q: Query, task: Row) {
 
 async function insertClaim(q: Query, device: Device, body: SyncBody, task: Row, kind: string, u: Unit): Promise<Row> {
   const [row] = await q(
-    `insert into wall.claims (task_id, device_id, workspace, branch, kind, file, unit, line_start, line_end, hash, line_count, main_sha)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning *`,
-    [task.id, device.id, body.workspace, body.branch, kind, u.file, u.unit, u.start ?? null, u.end ?? null, u.hash ?? null, u.lines ?? null, body.scan?.main || null],
+    `insert into wall.claims (task_id, device_id, workspace, branch, kind, file, unit, line_start, line_end, hash, line_count, main_sha, signature)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning *`,
+    [task.id, device.id, body.workspace, body.branch, kind, u.file, u.unit, u.start ?? null, u.end ?? null, u.hash ?? null, u.lines ?? null, body.scan?.main || null, Boolean(u.sig)],
   );
   return row;
 }
@@ -515,8 +537,8 @@ async function applyScan(q: Query, device: Device, body: SyncBody, task: Row) {
     if (same) {
       matched.add(same.id);
       await q(
-        `update wall.claims set kind = 'edit', hash = $2, line_start = $3, line_end = $4, line_count = $5, main_sha = $6, branch = $7, updated_at = now() where id = $1`,
-        [same.id, u.hash ?? null, u.start ?? null, u.end ?? null, u.lines ?? null, body.scan!.main, body.branch],
+        `update wall.claims set kind = 'edit', hash = $2, line_start = $3, line_end = $4, line_count = $5, main_sha = $6, branch = $7, signature = $8, updated_at = now() where id = $1`,
+        [same.id, u.hash ?? null, u.start ?? null, u.end ?? null, u.lines ?? null, body.scan!.main, body.branch, Boolean(u.sig)],
       );
       continue;
     }
@@ -534,8 +556,10 @@ async function applyScan(q: Query, device: Device, body: SyncBody, task: Row) {
   // 剛登記、還沒寫入的先留著（可能有好幾個修改同時在跑），等這一輪結束再收。
   const gone = mine.filter((c) => !matched.has(c.id) && c.kind === 'edit' && [body.branch, 'HEAD'].includes(c.branch)).map((c) => c.id);
   if (gone.length) {
-    await q(`update wall.claims set released_at = now(), release_reason = 'reverted' where id in ${idList}`, [JSON.stringify(gone)]);
-    await settleBlocks(q, 'other');
+    // 剛併回主線的話，不見了就是已經在主線上（太短的修改沒有雜湊可以比對）；平常不見了是改回來了。
+    const merged = body.report?.state === 'merged' && Boolean(body.report.to);
+    await q(`update wall.claims set released_at = now(), release_reason = $2 where id in ${idList}`, [JSON.stringify(gone), merged ? 'merged' : 'reverted']);
+    await settleBlocks(q, merged ? 'merged' : 'other');
   }
   if (fresh.length) {
     await started(q, task, fresh.map((u) => u.file));
@@ -569,6 +593,7 @@ export type Worker = {
   who: string;
   tool: string;
   title: string | null;
+  summary: string | null;
   branch: string | null;
   state: 'working' | 'waiting' | 'blocked' | 'ready' | 'offline' | 'stuck';
   /** 併回主線做到哪 */
@@ -588,7 +613,9 @@ export type State = {
   now: string;
   workers: Worker[];
   cards: Card[];
-  board: { id: number; title: string | null; who: string | null; memberId: number | null; status: 'todo' | 'doing' | 'done'; note: string | null; at: string }[];
+  board: { id: number; title: string | null; who: string | null; memberId: number | null; status: 'todo' | 'doing' | 'done'; note: string | null; summary: string | null; undo: UndoState | null; at: string }[];
+  /** 離開一陣子再回來，先看這段時間的結果 */
+  away: Away | null;
   collisions: { file: string; label: string; who: string[] }[];
   avoided: { total: number; days: { day: string; count: number }[]; recent: { file: string; label: string; blocked: string; blocker: string; at: string }[] };
   members: { id: number; login: string; name: string; devices: { id: number; name: string; lastSeenAt: string | null; here: boolean; place: 'latest' | 'dirty' | 'conflict' | null }[] }[];
@@ -597,7 +624,7 @@ export type State = {
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 
 /** want 沒指定或已經不在了，就看自己最近在做的專案。 */
-export async function readState(db: Db, me: Row, want?: number | null): Promise<State> {
+export async function readState(db: Db, me: Row, want?: number | null, looking = false): Promise<State> {
   return db.tx(async (q) => {
     await lock(q);
     await sweep(q);
@@ -610,6 +637,7 @@ export async function readState(db: Db, me: Row, want?: number | null): Promise<
     );
     const project: Row | undefined = projects.find((p) => p.id === want) ?? projects[0];
     const here = project?.id ?? 0;
+    if (looking && here) await lookAt(q, me.id, here);
     const claims = await q(`${claimsOf(here)} order by c.file, c.line_start, c.unit`);
     const blocks = await q(
       `select b.*, m.name as who from wall.blocks b join wall.tasks t on t.id = b.blocker_task join wall.members m on m.id = t.member_id
@@ -645,6 +673,7 @@ export async function readState(db: Db, me: Row, want?: number | null): Promise<
         who: t.who,
         tool: TOOL_NAMES[t.tool] ?? t.tool,
         title: t.title,
+        summary: t.summary,
         branch: t.branch,
         state: help ? 'stuck' : freed ? 'ready' : away ? 'offline' : t.turn === 'working' ? 'working' : pending.length ? 'blocked' : 'waiting',
         merge: ['asked', 'running', 'gated', 'failed'].includes(t.merge_state) ? { state: t.merge_state, note: t.merge_note } : null,
@@ -670,12 +699,14 @@ export async function readState(db: Db, me: Row, want?: number | null): Promise<
     });
 
     const board = await q(
-      `select t.id, coalesce(t.title, case when t.tool = 'manual' and t.device_id is not null then '手動修改' end) as title, t.status, t.member_id, t.merge_state, t.merge_note, m.name as who, coalesce(t.done_at, t.last_active_at) as at from wall.tasks t
+      `select t.id, coalesce(t.title, case when t.tool = 'manual' and t.device_id is not null then '手動修改' end) as title, t.status, t.member_id, t.merge_state, t.merge_note, t.summary, m.name as who, coalesce(t.done_at, t.last_active_at) as at from wall.tasks t
        left join wall.members m on m.id = t.member_id
        where t.project_id = $1 and (t.status in ('todo','doing') or (t.status = 'done' and t.done_at > now() - interval '14 days'))
        order by coalesce(t.done_at, t.created_at) desc limit 200`,
       [here],
     );
+    const undos = await readUndos(q, here);
+    const away = here ? await readAway(q, me.id, here) : null;
     const [{ total }] = await q(`select count(*)::int as total from wall.blocks b join wall.tasks t on t.id = b.blocked_task where t.project_id = $1`, [here]);
     const days = await q(
       `select to_char(d, 'YYYY-MM-DD') as day, (select count(*)::int from wall.blocks b join wall.tasks t on t.id = b.blocked_task where t.project_id = $1 and (b.created_at at time zone 'Asia/Taipei')::date = d::date) as count
@@ -704,7 +735,8 @@ export async function readState(db: Db, me: Row, want?: number | null): Promise<
       now: new Date().toISOString(),
       workers,
       cards,
-      board: board.map((t) => ({ id: t.id, title: t.title, who: t.who, memberId: t.member_id, status: t.status, note: t.status === 'done' && t.merge_state === 'merged' ? t.merge_note : null, at: iso(t.at)! })),
+      board: board.map((t) => ({ id: t.id, title: t.title, who: t.who, memberId: t.member_id, status: t.status, note: t.status === 'done' && t.merge_state === 'merged' ? t.merge_note : null, summary: t.summary, undo: t.status === 'done' ? undos.get(t.id) ?? null : null, at: iso(t.at)! })),
+      away,
       collisions,
       avoided: {
         total,

@@ -7,6 +7,7 @@ use crate::proc::{alive, detach};
 use crate::setup::tend;
 use crate::state::{Config, Res, Space, home, log, read_config, space};
 use crate::sync::{Answer, Extra, sync};
+use crate::undo::{self, undo_and_report};
 use crate::update::{take_main, write_records};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -38,6 +39,13 @@ pub fn wake(root: &Path) {
     space(root).touch("wake");
 }
 
+/// 使用者自己在終端機留的話，沒有 hook 會幫忙送，由背景程式馬上處理。
+pub fn hurry(root: &Path) {
+    space(root).touch("hurry");
+    ensure_watch(root);
+    wake(root);
+}
+
 /// 有空的時候做：寫決定、併回主線、拿新版。
 fn chores(repo: &Repo, config: &Config, answer: &Answer) -> Res<()> {
     let state = space(&repo.root);
@@ -45,6 +53,9 @@ fn chores(repo: &Repo, config: &Config, answer: &Answer) -> Res<()> {
         let ids: Vec<i64> = answer.records.iter().map(|r| r.id).collect();
         let done = write_records(repo, config, &answer.records);
         sync(repo, config, Extra::watch(10_000).with(if done { "recorded" } else { "unrecorded" }, ids))?;
+    }
+    if let Some(undo) = &answer.undo {
+        undo_and_report(repo, config, undo); // 不碰這個資料夾，所以 AI 正在做也沒關係
     }
     if answer.working || merging(&repo.root) {
         return Ok(());
@@ -74,7 +85,7 @@ fn round(root: &Path, repo: &mut Repo, config: &Config, state: &Space) -> Res<Op
     }
     let mut extra = Extra::watch(10_000).scan();
     // 通常由緊接著的 hook 送出；hook 沒跑到（例如 Codex 還沒信任），十秒後由這裡補送。
-    if std::fs::metadata(outbox(root)).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() >= 10)) {
+    if std::fs::metadata(outbox(root)).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() >= 10)) || state.age("hurry") < 60.0 {
         take_outbox(repo, config, &mut extra, &mut vec![]);
     }
     let answer = sync(repo, config, extra)?;
@@ -97,6 +108,7 @@ pub fn watch(root: &Path) {
     let mine = || space(root).read::<Lock>("watch").is_some_and(|l| l.pid == me);
     state.write("watch", &Lock { pid: me });
     connect::sweep();
+    undo::sweep();
     if let Some(repo) = find_repo(root) {
         tend(&repo);
     }

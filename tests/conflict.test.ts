@@ -125,3 +125,22 @@ test('同時搶同一個地方，只有一個人會成功', async () => {
   assert.equal([a, b].filter((r) => r.deny).length, 1);
   assert.match((a.deny ?? b.deny)!, /src\/style\.css 的 第 2 行/);
 });
+
+test('隊友改了函式的參數：用到它的 AI 不會被擋，但會先知道；只說一次', async () => {
+  const [amy, ben] = (await makeTeam(server.url, [['fay', 'claude'], ['gus', 'codex']])).team;
+  await amy.prompt();
+  await amy.start('登入加密碼');
+  await amy.edit('src/auth.js', 'login(user) {', 'login(user, password) {');
+  await ben.prompt();
+  await ben.start('首頁');
+  ben.write('src/home.js', '');
+  const add = (n: number) => ({ tool_name: 'Write', tool_input: { file_path: ben.file('src/home.js'), content: `export const ok${n} = () => login('x');\n` } });
+  const first = await ben.hook('PreToolUse', add(1));
+  assert.equal(first.deny, null);
+  assert.match(first.context!, /src\/auth\.js 的 login\(\)：fay 的 Claude Code（登入加密碼） 正在改/);
+  assert.doesNotMatch((await ben.hook('PreToolUse', add(2))).context ?? '', /正在改它的參數/);
+  // 只改裡面的做法，用到的人不用管
+  await amy.edit('src/auth.js', 'return true;', 'return false;');
+  const other = await ben.hook('PreToolUse', { tool_name: 'Write', tool_input: { file_path: ben.file('src/home.js'), content: 'export const bye = () => logout();\n' } });
+  assert.doesNotMatch(other.context ?? '', /正在改它的參數/);
+});

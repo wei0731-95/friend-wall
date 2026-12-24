@@ -18,9 +18,11 @@ pub struct Outcome {
     /// 要貼「需要幫忙」時的標題
     pub help: Option<String>,
     pub nothing: bool,
+    /// 併回前後的主線版本，之後要還原時用
+    pub range: Option<(String, String)>,
 }
-fn fail(note: impl Into<String>) -> Outcome {
-    Outcome { state: "failed", note: note.into(), help: None, nothing: false }
+pub fn fail(note: impl Into<String>) -> Outcome {
+    Outcome { state: "failed", note: note.into(), help: None, nothing: false, range: None }
 }
 fn help(title: String, note: impl Into<String>) -> Outcome {
     Outcome { help: Some(title), ..fail(note) }
@@ -36,6 +38,14 @@ pub fn secret(file: &str) -> bool {
 re!(LOCK, r"(^|/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock)$");
 re!(PACKAGES, r"(^|/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$");
 re!(PROGRAM, r#"^"[^"]*[\\/]"#);
+pub fn lock_file(file: &str) -> bool {
+    LOCK.is_match(file)
+}
+/// 給人看的指令：不要整串路徑
+pub fn plain(c: &Check) -> String {
+    let command = PROGRAM.replace(&c.command, "\"").replace('"', "");
+    if c.cwd.is_empty() { command } else { format!("{command}（{}）", c.cwd) }
+}
 pub const CHECK_LOG: &str = ".wall/local/check.log";
 
 #[derive(Serialize, Deserialize)]
@@ -102,7 +112,7 @@ fn steps(repo: &Repo, config: &Config, say: Say) -> Res<Outcome> {
         }
     }
     if is_ancestor(root, &head(root), &main.sha) {
-        return Ok(Outcome { state: "merged", note: "沒有要併的修改".into(), help: None, nothing: true });
+        return Ok(Outcome { state: "merged", nothing: true, ..fail("沒有要併的修改") });
     }
 
     // 送出目前的內容，確定沒有還在等人同意的決定。連不上就不併。
@@ -119,10 +129,7 @@ fn steps(repo: &Repo, config: &Config, say: Say) -> Res<Outcome> {
     let check = |when: &str| -> Ran {
         let mut ran = vec![];
         for c in find_checks(root, config.check.as_deref()) {
-            let mut label = PROGRAM.replace(&c.command, "\"").replace('"', "");
-            if !c.cwd.is_empty() {
-                label += &format!("（{}）", c.cwd);
-            }
+            let label = plain(&c);
             say(&format!("{when}：{label}"));
             if !run_command(root, &c, &log_file) {
                 return Ran { failed: Some(label), ran };
@@ -187,8 +194,8 @@ fn steps(repo: &Repo, config: &Config, say: Say) -> Res<Outcome> {
         let push = try_git(root, &["push", "origin", &format!("{tested}:refs/heads/{name}")], Opts { secs: 120, env: &[("WALL_PUSH", "1")], ..Default::default() });
         fetch_main(root, base, 60);
         if push.ok {
-            let note = if checked.is_empty() { "沒有檢查（專案沒有測試，也沒有 build）".into() } else { format!("{} 通過", checked.join("、")) };
-            return Ok(Outcome { state: "merged", note, help: None, nothing: false });
+            let note: String = if checked.is_empty() { "沒有檢查（專案沒有測試，也沒有 build）".into() } else { format!("{} 通過", checked.join("、")) };
+            return Ok(Outcome { state: "merged", range: Some((main.sha, tested)), ..fail(note) });
         }
         let Some(next) = main_ref(root, base) else { return Ok(fail("找不到 GitHub 上的主線")) };
         if next.sha == main.sha {
@@ -215,9 +222,9 @@ fn refresh_packages(root: &Path, before: &str, log_file: &Path, say: Say) {
 
 /// 併回主線，並把過程回報給協作牆。
 pub fn merge_and_report(root: &Path, show: Say) -> Outcome {
-    let report = |state: &str, note: &str, help: Option<&str>, scan: bool| {
+    let report = |state: &str, note: &str, help: Option<&str>, range: Option<&(String, String)>, scan: bool| {
         let Some((repo, config)) = git::find_repo(root).and_then(|r| read_config(&r.root).map(|c| (r, c))) else { return };
-        let mut extra = Extra::watch(20_000).with("report", serde_json::json!({ "state": state, "note": note, "help": help }));
+        let mut extra = Extra::watch(20_000).with("report", serde_json::json!({ "state": state, "note": note, "help": help, "from": range.map(|r| &r.0), "to": range.map(|r| &r.1) }));
         if scan {
             extra = extra.force();
         }
@@ -227,8 +234,8 @@ pub fn merge_and_report(root: &Path, show: Say) -> Outcome {
     };
     let done = merge_work(root, &|note| {
         show(note);
-        report("running", note, None, false);
+        report("running", note, None, None, false);
     });
-    report(done.state, &done.note, done.help.as_deref(), done.state == "merged");
+    report(done.state, &done.note, done.help.as_deref(), done.range.as_ref(), done.state == "merged");
     done
 }

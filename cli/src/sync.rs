@@ -3,6 +3,7 @@ use crate::diff::{Unit, is_on_main, pending_units, tidy};
 use crate::git::{self, Repo, git, main_ref, merge_base, read_blobs};
 use crate::major::{Change, major_items, plan_edit, re};
 use crate::state::{Config, Fail, Res, read_login, sha256, space, stop, workspace_id};
+use crate::undo::Undo;
 use regex::Regex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,12 @@ pub struct Claim {
     pub main: Option<String>,
     pub branch: String,
     pub mine: bool,
+    /// 誰在改，像「amy 的 Claude Code（修正登入）」
+    #[serde(default)]
+    pub who: String,
+    /// 連參數或回傳的寫法都改了，用到它的人也要跟著改
+    #[serde(default)]
+    pub sig: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +86,9 @@ pub struct Answer {
     pub merge: bool,
     pub title: Option<String>,
     pub records: Vec<Record>,
+    /// 有人要還原，輪到這台電腦做
+    #[serde(default)]
+    pub undo: Option<Undo>,
     #[serde(default)]
     pub cli: Option<String>,
 }
