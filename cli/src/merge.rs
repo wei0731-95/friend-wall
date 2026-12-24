@@ -106,12 +106,10 @@ fn steps(repo: &Repo, config: &Config, say: Say) -> Res<Outcome> {
     if !unsaved.is_empty() {
         let title = sync(repo, config, Extra::watch(0))?.and_then(|a| a.title).unwrap_or("更新".into());
         git(root, &["add", "-A"]);
-        let state = space(root);
         let mut args = vec!["commit", "-m", &title];
-        let summary = state.text("summary");
+        let summary = space(root).text("summary");
         args.extend(summary.iter().flat_map(|s| ["-m", s.as_str()]));
         let saved = try_git(root, &args, Opts { secs: 300, ..Default::default() });
-        state.remove("summary");
         if !saved.ok {
             return Ok(fail(format!("存檔（commit）沒有成功：{}", saved.err.lines().last().unwrap_or("請在終端機執行 git commit 看原因"))));
         }
@@ -199,6 +197,7 @@ fn steps(repo: &Repo, config: &Config, say: Say) -> Res<Outcome> {
         let push = try_git(root, &["push", "origin", &format!("{tested}:refs/heads/{name}")], Opts { secs: 120, env: &[("WALL_PUSH", "1")], ..Default::default() });
         fetch_main(root, base, 60);
         if push.ok {
+            space(root).remove("summary");
             let note: String = if checked.is_empty() { "沒有檢查（專案沒有測試，也沒有 build）".into() } else { format!("{} 通過", checked.join("、")) };
             return Ok(Outcome { state: "merged", range: Some((main.sha, tested)), ..fail(note) });
         }

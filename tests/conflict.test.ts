@@ -173,3 +173,19 @@ test('在網頁上留話：AI 原文轉告，留話的人看得到看過了沒',
   assert.equal((await webs[1].call('POST', `tasks/${id}/message`, { text: ' ' })).status, 400);
   assert.equal((await webs[1].call('POST', 'tasks/99999/message', { text: 'x' })).status, 409);
 });
+
+test('怎麼併回和還原，每個對話只說一次；接著做的新對話、被壓縮過的對話會再說', async () => {
+  const [amy] = (await makeTeam(server.url, [['lou', 'claude']])).team;
+  const says = async () => /git wall merge/.test((await amy.prompt()).context ?? '');
+  assert.equal(await says(), true);
+  await amy.start('改登入');
+  await amy.edit('src/auth.js', "user === 'a'", "user === 'l'");
+  assert.equal(await says(), false);
+  await amy.hook('SessionStart', { source: 'compact' });
+  assert.equal(await says(), true);
+  await amy.hook('SessionEnd');
+  amy.session = 's2';
+  assert.equal(await says(), true);
+  amy.session = 's1'; // 兩個對話輪流說話，也不會一直重說
+  assert.equal(await says(), false);
+});
