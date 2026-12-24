@@ -113,6 +113,11 @@ fn credentials() -> PathBuf {
 pub fn read_login(server: &str) -> Option<Login> {
     read_json::<BTreeMap<String, Login>>(&credentials())?.remove(server)
 }
+/// 只連過一面牆的話，接新的專案時不用再給網址。
+pub fn only_server() -> Option<String> {
+    let mut all = read_json::<BTreeMap<String, Login>>(&credentials())?.into_keys();
+    all.next().filter(|_| all.next().is_none())
+}
 pub fn save_login(server: &str, login: Option<Login>) -> io::Result<()> {
     let mut all: BTreeMap<String, Login> = read_json(&credentials()).unwrap_or_default();
     match login {

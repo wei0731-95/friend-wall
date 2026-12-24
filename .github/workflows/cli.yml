@@ -1,0 +1,63 @@
+# 在四種電腦上建小程式並跑全部測試。
+# 每個月的免費分鐘數有限（Mac 算 10 倍），所以只在推 cli-* 標籤或手動按時才跑。
+# 跑完後把成品放進網站：gh run download --dir <資料夾> --pattern 'wall-*' 然後 node scripts/pack.mjs <資料夾>
+name: 小程式
+on:
+  workflow_dispatch:
+  push:
+    tags: ['cli-*']
+permissions:
+  contents: read
+concurrency:
+  group: cli
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: mac-arm64, also: x86_64-apple-darwin, also_name: mac-x64 }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-arm64 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: npm }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -qqy musl-tools
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }} ${{ matrix.also }}
+      - name: 建成品
+        env:
+          # Windows 不用另外裝 VC++ 執行環境
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: |
+          mkdir -p out
+          for pair in "${{ matrix.target }} ${{ matrix.name }}" "${{ matrix.also }} ${{ matrix.also_name }}"; do
+            set -- $pair
+            [ $# = 2 ] || continue
+            cargo build --release --locked --manifest-path cli/Cargo.toml --target "$1"
+            cp "target/$1/release/wall" "out/wall-$2" 2>/dev/null || cp "target/$1/release/wall.exe" "out/wall-$2"
+          done
+          for exe in out/wall-*; do case $exe in *.json) ;; *) "./$exe" version > "$exe.json"; cat "$exe.json" ;; esac; done
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with: { name: 'wall-${{ matrix.name }}', path: out, retention-days: 3 }
+      - name: 測試
+        run: |
+          git config --global user.name ci && git config --global user.email ci@example.invalid && git config --global init.defaultBranch main
+          npm ci --no-audit --no-fund
+          cargo test --locked --manifest-path cli/Cargo.toml --target ${{ matrix.target }}
+          export WALL_BIN="$PWD/out/wall-${{ matrix.name }}"
+          if [ "$RUNNER_OS" = Windows ]; then cp "$WALL_BIN" out/wall.exe; WALL_BIN=$(cygpath -m "$PWD/out/wall.exe"); fi
+          node --test --test-concurrency=4 --test-timeout=120000 "tests/*.test.ts"

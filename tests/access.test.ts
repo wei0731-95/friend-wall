@@ -38,6 +38,7 @@ test('連接：成員在瀏覽器同意才給金鑰，而且只給一次', async
   assert.equal((await webs[1].call('POST', 'connect', { code: one.code, allow: true })).status, 410); // 別人不能再搶著同意
   const { token, name } = (await poll(one.secret)).data;
   assert.equal(name, 'amy');
+  assert.ok((await webs[0].state()).projects.some((p) => p.repo === 'a/b' && p.mine), '批准後專案馬上出現');
   assert.equal((await poll(one.secret)).status, 410);
   const bearer = { authorization: `Bearer ${token}` };
   assert.equal((await anon.call('POST', 'cli/me', {}, bearer)).data.email, 'amy@users.noreply.github.com');

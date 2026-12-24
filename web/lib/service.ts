@@ -648,7 +648,7 @@ export async function readState(db: Db, me: Row, want?: number | null): Promise<
     });
 
     const board = await q(
-      `select t.id, t.title, t.status, t.member_id, t.merge_state, t.merge_note, m.name as who, coalesce(t.done_at, t.last_active_at) as at from wall.tasks t
+      `select t.id, coalesce(t.title, case when t.tool = 'manual' and t.device_id is not null then '手動修改' end) as title, t.status, t.member_id, t.merge_state, t.merge_note, m.name as who, coalesce(t.done_at, t.last_active_at) as at from wall.tasks t
        left join wall.members m on m.id = t.member_id
        where t.project_id = $1 and (t.status in ('todo','doing') or (t.status = 'done' and t.done_at > now() - interval '14 days'))
        order by coalesce(t.done_at, t.created_at) desc limit 200`,
@@ -862,7 +862,8 @@ export async function takeConnect(db: Db, secret: unknown) {
     await q(`delete from wall.connects where code = $1`, [row.code]);
     if (!row.active) throw new UserError('你已經不在成員名單裡了', 403);
     const token = `wall_${randomBytes(32).toString('base64url')}`;
-    await q(`insert into wall.devices (member_id, name, token_hash, last_seen_at) values ($1, $2, $3, now())`, [row.member_id, row.device, sha256(token)]);
+    const [device] = await q(`insert into wall.devices (member_id, name, token_hash, last_seen_at) values ($1, $2, $3, now()) returning id`, [row.member_id, row.device, sha256(token)]);
+    await openProject(q, device as Device, row.repo, false); // 馬上出現在牆上，不用等 AI 開始工作
     return { token, name: row.name as string };
   });
 }

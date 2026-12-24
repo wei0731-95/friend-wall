@@ -1,20 +1,20 @@
-import { cookies } from 'next/headers';
-import { currentMember, getDb } from '../lib/api.ts';
 import { isLocal, missingConfig } from '../lib/auth.ts';
 import { readState } from '../lib/service.ts';
+import { visitor } from '../lib/visitor.ts';
 import Dashboard from './dashboard.tsx';
 import Login from './login.tsx';
 
 export const dynamic = 'force-dynamic';
 
 const ERRORS: Record<string, string> = {
-  not_member: '這個 GitHub 帳號不在名單上。請已經加入的朋友在「成員」裡加你。',
+  not_member: '這個 GitHub 帳號不在名單上。請已經加入的朋友傳邀請連結給你。',
+  invite: '這個邀請連結用過了，或已經過期。請朋友再傳一個新的給你。',
   github: 'GitHub 登入沒有成功，請再試一次。',
   config: 'GitHub 不接受這個網站的登入設定。請管理員檢查 Vercel 的 GITHUB_CLIENT_ID、GITHUB_CLIENT_SECRET，以及 OAuth App 的網址。',
   expired: '登入逾時，請再試一次。',
 };
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+export default async function Page({ searchParams }: { searchParams: Promise<{ error?: string; project?: string }> }) {
   const missing = missingConfig();
   if (missing.length) {
     return (
@@ -26,9 +26,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ e
       </main>
     );
   }
-  const db = await getDb();
-  const me = await currentMember(new Request('http://local', { headers: { cookie: (await cookies()).toString() } }), db);
-  if (me) return <Dashboard initial={await readState(db, me)} />;
-  const { error } = await searchParams;
+  const { db, me } = await visitor();
+  const { error, project } = await searchParams;
+  if (me) return <Dashboard initial={await readState(db, me, Number(project) || null)} />;
   return <Login local={isLocal()} error={error ? ERRORS[error] : undefined} />;
 }

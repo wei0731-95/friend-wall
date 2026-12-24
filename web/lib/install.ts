@@ -28,7 +28,6 @@ $base = if ($env:WALL_HOME) { $env:WALL_HOME } else { Join-Path $env:USERPROFILE
 $bin = Join-Path $base 'bin'
 $new = Join-Path $bin 'new-install.exe'
 [void](New-Item -ItemType Directory -Force $bin)
-Write-Host '… 下載協作牆小程式'
 $data = (New-Object Net.WebClient).DownloadData('${server}/bin/wall-windows-x64.gz')
 $zip = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new($data), [IO.Compression.CompressionMode]::Decompress)
 $file = [IO.File]::Create($new)

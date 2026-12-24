@@ -1,19 +1,20 @@
 'use client';
 import { useState, type FormEvent } from 'react';
 
-export default function Login({ local, error: initial }: { local: boolean; error?: string }) {
+type Props = { local: boolean; error?: string; next?: string; title?: string; text?: string; button?: string };
+export default function Login({ local, error: initial, next = '/', title = '協作牆', text = '看到誰在做什麼，AI 動手前先避開衝突。', button = '用 GitHub 登入' }: Props) {
   const [error, setError] = useState(initial);
   async function enter(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const name = new FormData(e.currentTarget).get('name');
     const res = await fetch('/api/auth/local', { method: 'POST', body: JSON.stringify({ name }) });
-    if (res.ok) location.reload();
+    if (res.ok) location.href = next.startsWith('/invite') ? '/' : next;
     else setError((await res.json()).error);
   }
   return (
     <main className="gate">
-      <h1>協作牆</h1>
-      <p>看到誰在做什麼，AI 動手前先避開衝突。</p>
+      <h1>{title}</h1>
+      <p>{text}</p>
       {error && <p className="alert" role="alert">{error}</p>}
       {local ? (
         <form onSubmit={enter} className="inline">
@@ -22,7 +23,7 @@ export default function Login({ local, error: initial }: { local: boolean; error
           <button className="primary">進入</button>
         </form>
       ) : (
-        <a className="button primary" href="/api/auth/login">用 GitHub 登入</a>
+        <a className="button primary" href={`/api/auth/login${next === '/' ? '' : `?next=${encodeURIComponent(next)}`}`}>{button}</a>
       )}
     </main>
   );

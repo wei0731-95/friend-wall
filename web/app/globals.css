@@ -45,6 +45,16 @@ button:hover, .button:hover { border-color: var(--ink); }
 .top p { color: var(--soft); }
 .alert { background: var(--warn); border-left: 4px solid var(--warn-line); padding: 10px 14px; margin-bottom: 20px; width: 100%; }
 
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 20px; width: 100%; border-block: 1px solid var(--line); padding: 14px 0; }
+.facts dt { color: var(--soft); }
+.facts dd { overflow-wrap: anywhere; font-weight: 600; }
+.facts code { font-size: 18px; }
+.notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; background: var(--surface); border: 1px solid var(--accent); border-radius: 10px; padding: 14px 16px; margin-bottom: 24px; }
+.start { max-width: 620px; margin: 6vh auto 0; display: grid; gap: 28px; justify-items: start; }
+.start > * { width: 100%; }
+.start > .quiet { width: auto; }
+.start .form + .form { border-top: 1px solid var(--line); padding-top: 24px; }
+
 .wall, .stack { display: grid; gap: 40px; align-content: start; }
 .stack { min-width: 0; }
 @media (min-width: 960px) {
@@ -104,7 +114,7 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 .modal { padding: 20px; display: grid; gap: 14px; }
 .modal h2 { margin: 0; overflow-wrap: anywhere; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
-.copy { display: flex; gap: 8px; align-items: center; justify-content: space-between; background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 8px 8px 8px 12px; }
+.copy { min-width: 0; display: flex; gap: 8px; align-items: center; justify-content: space-between; background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 8px 8px 8px 12px; }
 .copy button { flex: none; }
 
 .tools { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -130,7 +140,8 @@ summary { cursor: pointer; padding: 8px 0; }
 .receipts .ignored { color: var(--danger); }
 .merge { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .merge p { overflow-wrap: anywhere; }
-.form { display: grid; gap: 14px; }
+.form { display: grid; gap: 14px; min-width: 0; }
+.form h2 { margin: 0; }
 .form label { display: grid; gap: 4px; }
 .form .check { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .form .check input { min-height: 0; width: 18px; height: 18px; flex: none; }

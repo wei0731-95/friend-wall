@@ -3,7 +3,7 @@ use crate::git::{self, Opts, Repo, find_repo, line, try_git};
 use crate::major::re;
 use crate::proc::browse;
 use crate::setup;
-use crate::state::{Config, Fail, Login, Res, home, log, random_hex, read_config, read_json, read_login, save_login, sha256, stop, write_json};
+use crate::state::{Config, Fail, Login, Res, home, log, random_hex, read_config, read_json, only_server, read_login, save_login, sha256, stop, write_json};
 use crate::sync::{Answer, Extra, agent, post, sync};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -233,7 +233,7 @@ pub fn connect(server: Option<&str>, want: Option<&str>, device: Option<String>)
     let server = match (server, &old) {
         (Some(s), _) => origin(s)?,
         (None, Some(config)) => config.server.clone(),
-        _ => return Err(stop("用法：wall connect <協作牆網址>")),
+        _ => only_server().ok_or_else(|| stop("用法：wall connect <協作牆網址>"))?,
     };
     if let Some(config) = old.as_ref().filter(|c| c.server != server) {
         return Err(stop(format!("這個專案已經連到 {}，跟你輸入的網址不同。", config.server)));
