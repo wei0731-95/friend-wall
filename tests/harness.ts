@@ -75,6 +75,7 @@ export function run(cwd: string, command: string, args: string[] | null, env: Re
     child.stdout.on('data', (d) => { out += d; watch?.(out); });
     child.stderr.on('data', (d) => (err += d));
     child.on('close', (code) => done({ code: code ?? -1, out, err }));
+    child.stdin.on('error', () => {}); // 有些指令不讀輸入就結束了
     child.stdin.end(input);
   });
 }
