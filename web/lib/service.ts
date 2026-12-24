@@ -292,7 +292,7 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
       working: Boolean(now.working),
       gate,
       merge: body.event === 'watch' && Boolean(now.asked) && !now.working,
-      title: task?.title ?? null,
+      title: (body.event === 'watch' && (await changedBy(q, device, body.workspace))) || (task?.title ?? null),
       records: body.event === 'watch' ? await takeRecords(q, project.id) : [],
       cli: cliVersion(),
     };
@@ -406,6 +406,16 @@ async function started(q: Query, task: Row, files: string[]) {
        and file in (select value from json_array_elements_text($1::text::json))`,
     [JSON.stringify(files), task.id],
   );
+  if (task.title || !task.branch?.startsWith('wall/')) return;
+  // 這個分支是替某個任務開的。換了新對話接著做，就算同一個任務。
+  const [before] = await q(
+    `select title from wall.tasks where device_id = $1 and workspace = $2 and branch = $3 and id <> $4 and title is not null and turn = 'ended' and status = 'doing' order by id desc limit 1`,
+    [task.device_id, task.workspace, task.branch, task.id],
+  );
+  if (!before) return;
+  task.title = before.title;
+  await q(`update wall.tasks set title = $2 where id = $1`, [task.id, task.title]);
+  await adoptOrphans(q, task);
 }
 
 /** 同一個檔案、不同位置：兩邊都能改，但都要知道。每一對任務每個檔案只提醒一次。 */
@@ -420,6 +430,16 @@ async function remindSameFile(q: Query, device: Device, body: SyncBody, task: Ro
     const parts = units.filter((u) => u.file === c.file && u.unit !== '*').map(unitLabel);
     await notify(q, c.task_id, `same:${task.id}:${c.file}`, `${describeTask(me)} 也在改 ${c.file}${parts.length ? ` 的 ${parts.join('、')}` : ''}。不要動到對方的部分。`);
   }
+}
+
+/** 這個工作目錄還沒併回的修改是哪些任務做的，併回主線時寫進存檔訊息。 */
+async function changedBy(q: Query, device: Device, workspace: string): Promise<string | null> {
+  const [row] = await q(
+    `select string_agg(distinct t.title, '；') as titles from wall.claims c join wall.tasks t on t.id = c.task_id
+     where c.device_id = $1 and c.workspace = $2 and c.released_at is null and c.kind in ('hold','edit')`,
+    [device.id, workspace],
+  );
+  return row.titles?.slice(0, 200) ?? null;
 }
 
 async function checkUnits(q: Query, device: Device, body: SyncBody, task: Row): Promise<Conflict[]> {

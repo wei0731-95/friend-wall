@@ -6,7 +6,7 @@
 
 ## 先在自己電腦試
 
-需要 Node.js 22.18 以上和 Git。
+需要 Node.js 22.18 以上和 Git。（這只有架網站和開發的人需要，使用的人不用裝。）
 
 ```
 npm install
@@ -48,15 +48,31 @@ npm run dev
 - 登入後說「GitHub 不接受這個網站的登入設定」：`GITHUB_CLIENT_SECRET` 貼錯了，重新產生一組貼上，再重新部署。
 - Vercel 顯示 Deployment Blocked：commit 的 email 沒有登記在你的 GitHub 帳號，免費方案會擋。用 `git config user.email` 改成 GitHub → Settings → Emails 裡的 noreply 信箱，再推一次。
 
-## 每個人加入
+## 開始用
 
-1. 已經在裡面的人，在「成員和電腦」輸入朋友的 GitHub 帳號。
-2. 朋友打開網址，用 GitHub 登入，按「連接這台電腦」，照畫面執行兩行指令。
-3. 第一個連接的人，專案裡會多出 `.wall/`、`.claude/settings.json`、`.codex/hooks.json`，要 commit 並推上 GitHub。
-4. **用 Codex 的人**：在專案裡打開 Codex，輸入 `/hooks`，把協作牆的項目按信任。沒按就不會生效。
-   **用 Claude Code 的人**：第一次打開會問要不要信任資料夾，按信任。
+只需要 Git 和 Claude Code 或 Codex。不用裝 Node.js，也不需要系統管理員權限。
 
-執行 `wall status` 可以檢查有沒有接好。
+**第一個人**
+1. 打開網站，用 GitHub 登入，按「連接電腦」。
+2. 用 AI 打開專案資料夾，把畫面上那句話貼給它，像這樣：
+   > 幫我把這個專案接上協作牆，請執行：`powershell -c "irm https://你的網址/install.ps1 | iex"`
+
+   Mac 和 Linux 是 `curl -fsSL "https://你的網址/install.sh" | sh`。也可以自己貼到終端機。
+3. 瀏覽器會打開，確認代碼一樣，按「連接」。
+
+小程式（約 3 MB）會放在家目錄的 `.wall`，設定檔會自動放進專案並推上 GitHub。之後小程式會自己更新。
+
+**朋友**
+1. 你在網頁按「邀請朋友」，把連結傳給他，再到 GitHub 把他加進專案。
+2. 他用 GitHub 登入後，一樣貼那句話、按「連接」。專案還沒下載過會自動下載。
+
+**每個人只要做一次**
+- **Codex**：在專案裡輸入 `/hooks`，把協作牆的項目按信任。沒按就不會生效，這是 Codex 的安全規定，不能替你按。
+- **Claude Code**：第一次打開會問要不要信任資料夾，按信任。
+
+一面牆可以放很多專案。在另一個專案做同樣的事就會加進來，網頁右上角可以切換。已經連過的電腦不用再按一次「連接」。
+
+在專案裡執行 `git wall status` 可以檢查有沒有接好。
 
 ## 新專案推薦用 Rust
 
@@ -74,7 +90,7 @@ cargo init
 
 不用學新指令，照常跟 AI 說話就好。
 
-- AI 開始工作後會自動出現在儀表上。
+- AI 開始工作後會自動出現在儀表上。關掉對話再開，接著做的還是同一個任務。
 - 兩個人改同一個函式，後來的 AI 在寫入前就被擋下，先做別的；沒得做就停下來告訴你在等誰。
 - 對方併回主線後，儀表顯示「可以繼續了」。跟 AI 說一聲就會接著做。
 - 主線有新版、你的分支還是舊的，AI 會被要求先合併。Codex 的沙盒通常不能合併，這時它會請你在終端機執行 `git merge origin/main`。
@@ -105,13 +121,14 @@ AI 做完會停下來。你在網頁按「**併回主線**」，或直接跟 AI 
 
 | 指令 | 用途 |
 |---|---|
-| `wall status` | 檢查設定，馬上同步一次 |
-| `wall merge` | 把這個資料夾的修改併回主線，跟按網頁上的按鈕一樣 |
-| `wall allow-stale` | 先不合併主線，直接在舊版本上改 |
-| `wall leave` | 這台電腦停止使用 |
-| `wall init` | 重新產生專案裡的設定檔（更新小程式後用） |
+| `git wall status` | 檢查設定，馬上同步一次 |
+| `git wall merge` | 把這個資料夾的修改併回主線，跟按網頁上的按鈕一樣 |
+| `git wall allow-stale` | 先不合併主線，直接在舊版本上改 |
+| `git wall connect` | 重新連接這台電腦 |
+| `git wall leave` | 這台電腦停止使用 |
+| `git wall init` | 重新產生專案裡的設定檔 |
 
-更新小程式：重新執行一次 `npm install -g <網址>/wall-cli.tgz`。
+這些平常都用不到，AI 會自己執行需要的部分。
 
 ## 已知限制
 
@@ -125,9 +142,12 @@ AI 做完會停下來。你在網頁按「**併回主線**」，或直接跟 AI 
 - 通知只有網頁通知，網頁要開著。
 - 登入相關的程式碼只有改到權限專用的檔案（例如 `permissions`、`roles`、`middleware`、`CODEOWNERS`）才會要求同意，不是每次改 `auth.js` 都問。
 - Supabase 免費專案閒置一週會暫停，要手動恢復。
-- 一面牆只給一個 repo 用。
+- 牆上的成員看得到所有專案的任務和檔名。不想讓某些朋友看到的專案，另外架一面牆。
+- 小程式沒有買程式碼簽章。Windows 開著「智慧型應用程式控制」或公司電腦有限制時，可能會被擋下。
 
 ## 開發
+
+網站是 TypeScript（Next.js），電腦上的小程式是 Rust。開發時需要 [Rust](https://rustup.rs)。
 
 ```
 npm test             # 模擬兩台電腦、走真正的 hooks
@@ -135,9 +155,21 @@ npm run typecheck
 npm run build
 ```
 
+Windows 上如果建置說路徑太長，先設定 `CARGO_TARGET_DIR` 到短一點的資料夾。
+
+**改了小程式之後要發佈**：推一個 `cli-` 開頭的標籤，GitHub 會在 Windows、Mac、Linux 上建置並跑全部測試。都通過後：
+
+```
+gh run download --dir <暫存資料夾>
+node scripts/pack.mjs <暫存資料夾>
+```
+
+再 commit `web/public/bin` 並推上主線。大家的電腦會在 AI 沒在工作時自動換成新版，下載後會先核對檔案指紋。
+
 - `web/lib/service.ts`：登記、比對、釋出的所有規則
 - `web/lib/cards.ts`：卡片、投票、換順序
-- `cli/src/diff.ts`、`parse.ts`：找出改到哪些函式
-- `cli/src/hook.ts`：AI 工具的 hooks 進入點
-- `cli/src/merge.ts`、`update.ts`：併回主線、自動更新
+- `cli/src/diff.rs`、`parse.rs`：找出改到哪些函式
+- `cli/src/hook.rs`：AI 工具的 hooks 進入點
+- `cli/src/connect.rs`、`setup.rs`：連接電腦、專案設定檔、小程式自動更新
+- `cli/src/merge.rs`、`update.rs`：併回主線、拿到最新主線
 - `docs/spec-changes.md`：跟原始 spec 不同的地方和原因

@@ -212,7 +212,7 @@ fn is_empty(root: &Path) -> bool {
     git(root, &["ls-files", "--cached", "--others", "--exclude-standard"]).is_some_and(|t| !t.lines().any(|f| CODE.is_match(f) && !f.starts_with('.')))
 }
 
-const ASK_TITLE: &str = r#"【協作牆】如果這次要修改這個專案的檔案，動手前先執行一次，讓隊友知道你在做什麼（換成實際的任務和檔案；只是回答問題就不用）：
+const ASK_TITLE: &str = r#"【協作牆】如果這次要修改這個專案的檔案，動手前先執行一次，讓隊友知道你在做什麼（換成實際的任務和檔案，還不確定會改哪些檔案就省略 --files；只是回答問題就不用）：
 git wall start "簡短的任務名稱" --files 檔案1,檔案2
 
 之後需要時也可以執行：

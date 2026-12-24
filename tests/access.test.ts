@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { approving, makeTeam, run, sh, startServer, temp, Web, type Person } from './harness.ts';
+import { approving, bin, makeTeam, run, sh, startServer, temp, Web, type Person } from './harness.ts';
 
 let server: Awaited<ReturnType<typeof startServer>>;
 let amy: Person, ben: Person, webs: Web[];
@@ -61,6 +62,21 @@ test('已經連接的電腦再執行一次不會多一台；在不對的資料�
   assert.equal(empty.code, 1);
   assert.match(empty.err, /還不是放在 GitHub 上的專案/);
   assert.match((await run(temp('empty'), amy.env.WALL_HOME + '/bin/wall', ['connect', 'http://wall.example', '--repo', 'a/b'], amy.env)).err, /要用 https/);
+});
+
+test('AI 等不到使用者按「連接」：之後才按，下一句話就自動接好', async () => {
+  const env = { ...amy.env, WALL_HOME: temp('home-late') };
+  const child = spawn(bin, ['connect'], { cwd: amy.dir, env: { ...process.env, ...env }, windowsHide: true });
+  let out = '';
+  const code = await new Promise<string>((done) => child.stdout.on('data', (d) => {
+    const found = (out += d).match(/connect\?code=([A-Z2-9-]+)/);
+    if (found) done(found[1]);
+  }));
+  child.kill();
+  const say = async () => (await run(amy.dir, amy.line, null, env, JSON.stringify({ session_id: 'late', cwd: amy.dir, hook_event_name: 'UserPromptSubmit' }))).out;
+  assert.doesNotMatch(await say(), /git wall start/);
+  await webs[0].call('POST', 'connect', { code, allow: true });
+  assert.match(await say(), /git wall start/);
 });
 
 test('朋友什麼都沒有：一行指令就裝好、連接、下載專案，不用設定 Git', async () => {

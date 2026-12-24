@@ -62,12 +62,18 @@ pub fn sweep() {
 
 // ── 自動更新 ────────────────────────────────────────────
 
-fn tried() -> PathBuf {
+fn tried_file() -> PathBuf {
     home().join("updated.json")
 }
-/// 網站上有不一樣的版本。同一個版本只試一次，失敗也不會一直重試。
+/// 最近一天試過的版本和時間
+fn tried() -> BTreeMap<String, u64> {
+    let mut all: BTreeMap<String, u64> = read_json(&tried_file()).unwrap_or_default();
+    all.retain(|_, at| *at + 86_400 > now());
+    all
+}
+/// 網站上有不一樣的版本。每個版本一天最多試一次：下載失敗隔天再試，同時用兩面牆也不會一直來回換。
 pub fn outdated(answer: &Answer) -> bool {
-    answer.cli.as_deref().is_some_and(|v| v != VERSION && read_json::<String>(&tried()).as_deref() != Some(v))
+    answer.cli.as_ref().is_some_and(|v| v != VERSION && !tried().contains_key(v))
 }
 #[derive(Deserialize)]
 struct Manifest {
@@ -84,7 +90,9 @@ fn download(url: &str) -> Res<Vec<u8>> {
 pub fn upgrade(server: &str) -> bool {
     let work = || -> Res<String> {
         let list: Manifest = serde_json::from_slice(&download(&format!("{server}/bin/manifest.json"))?).map_err(|e| stop(e.to_string()))?;
-        write_json(&tried(), &list.version, false)?;
+        let mut all = tried();
+        all.insert(list.version.clone(), now());
+        write_json(&tried_file(), &all, false)?;
         let want = list.files.get(TARGET).ok_or_else(|| stop(format!("沒有 {TARGET} 的版本")))?;
         let mut data = vec![];
         flate2::read::GzDecoder::new(&download(&format!("{server}/bin/wall-{TARGET}.gz"))?[..]).take(200_000_000).read_to_end(&mut data)?;

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { after, before, test } from 'node:test';
-import { makeTeam, run, startServer, type Person, type Web } from './harness.ts';
+import { bin, downloads, makeTeam, run, startServer, type Person, type Web } from './harness.ts';
 
 let server: Awaited<ReturnType<typeof startServer>>;
 let amy: Person, ben: Person, web: Web;
@@ -33,6 +36,27 @@ test('背景程式不會讓呼叫它的程式卡住不結束', async () => {
   assert.notEqual(await Promise.race([done, late]), 'late', '輸出一直沒有關閉');
   assert.ok(Date.now() - start < 10_000);
   await until('背景程式啟動', async () => /執行中/.test((await ben.wall('status')).out));
+});
+
+test('小程式自動更新：檔案不對就不換，對了才換', async () => {
+  const exe = readFileSync(bin);
+  const target = JSON.parse((await ben.wall('version')).out).target;
+  const news = Buffer.concat([exe, Buffer.from('新版')]); // 多出來的內容不影響執行
+  const publish = (version: string, sha: string) => {
+    downloads['/bin/manifest.json'] = () => Buffer.from(JSON.stringify({ version, files: { [target]: sha } }));
+    downloads[`/bin/wall-${target}.gz`] = () => gzipSync(news, { level: 1 });
+    process.env.WALL_CLI_VERSION = version;
+  };
+  const installed = `${ben.env.WALL_HOME}/bin/wall${process.platform === 'win32' ? '.exe' : ''}`;
+  const log = `${ben.env.WALL_HOME}/wall.log`;
+  await ben.hook('Stop', { session_id: 'bg' }); // AI 沒在工作時才換
+  publish('bad', '0'.repeat(64));
+  await until('發現檔案不對', async () => existsSync(log) && /下載的檔案不完整/.test(readFileSync(log, 'utf8')));
+  assert.equal(readFileSync(installed).length, exe.length);
+  publish('good', createHash('sha256').update(news).digest('hex'));
+  await until('換成新版', async () => readFileSync(installed).length === news.length);
+  await until('新版接手背景工作', async () => /執行中/.test((await ben.wall('status')).out));
+  process.env.WALL_CLI_VERSION = '';
 });
 
 test('沒有 AI 在動時，手動修改也會被背景程式登記', async () => {

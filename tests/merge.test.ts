@@ -47,10 +47,17 @@ test('檢查沒過：不併回主線，貼出卡片，修改都還在', async ()
 });
 
 test('檢查通過就併回主線，任務完成，卡片自動關掉', async () => {
+  await ben.hook('SessionEnd');
+  ben.session = 's2'; // 關掉再開新對話接著做，沒有再寫任務名稱：算同一個任務
+  await ben.prompt();
   await ben.edit('src/auth.js', BEN('BROKEN'), BEN('ben'));
+  await ben.hook('SessionEnd');
+  ben.session = 's3'; // 又換一個新對話才說要併
+  await ben.prompt();
   await ben.stop();
   const res = await ben.wall('merge', '--now');
   assert.equal(res.code, 0, res.err);
+  assert.match(ben.git('log', '--format=%s', '-3', 'origin/main'), /登入改用 email/);
   assert.match(res.out, /已併回主線。npm run test 通過/);
   assert.match(main(ben, 'src/auth.js'), /'ben'/);
   assert.match(main(ben, 'Cargo.lock'), /^\d+$/); // 檢查時產生的鎖定檔也一起併回
