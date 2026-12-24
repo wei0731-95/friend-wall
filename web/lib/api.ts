@@ -90,9 +90,9 @@ async function route(req: Request): Promise<Response> {
     const state = verify(readCookie(req, STATE));
     const clear = cookie(STATE, '', 0, secure);
     if (!state || state !== searchParams.get('state')) return redirect(`${base}/?error=expired`, [clear]);
-    const login = await githubLogin(searchParams.get('code') ?? '', callback);
-    if (!login) return redirect(`${base}/?error=github`, [clear]);
-    const member = await wall.findMember(db, { login });
+    const result = await githubLogin(searchParams.get('code') ?? '', callback);
+    if ('error' in result) return redirect(`${base}/?error=${result.error}`, [clear]);
+    const member = await wall.findMember(db, { login: result.login });
     if (!member) return redirect(`${base}/?error=not_member`, [clear]);
     return redirect(`${base}/`, [clear, cookie(SESSION, sign(String(member.id), MONTH), MONTH, secure)]);
   }

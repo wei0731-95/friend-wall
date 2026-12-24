@@ -70,20 +70,25 @@ const GITHUB_API = () => process.env.GITHUB_API_URL || 'https://api.github.com';
 /** 不要求任何權限，只確認「你是哪個 GitHub 帳號」。 */
 export function githubLoginUrl(state: string, redirect: string): string {
   const url = new URL('/login/oauth/authorize', GITHUB());
-  url.search = new URLSearchParams({ client_id: process.env.GITHUB_CLIENT_ID!, state, redirect_uri: redirect, allow_signup: 'false' }).toString();
+  url.search = new URLSearchParams({ client_id: process.env.GITHUB_CLIENT_ID!.trim(), state, redirect_uri: redirect, allow_signup: 'false' }).toString();
   return url.href;
 }
 
-export async function githubLogin(code: string, redirect: string): Promise<string | null> {
+export async function githubLogin(code: string, redirect: string): Promise<{ login: string } | { error: 'config' | 'github' }> {
   const res = await fetch(new URL('/login/oauth/access_token', GITHUB()), {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify({ client_id: process.env.GITHUB_CLIENT_ID, client_secret: process.env.GITHUB_CLIENT_SECRET, code, redirect_uri: redirect }),
+    body: JSON.stringify({ client_id: process.env.GITHUB_CLIENT_ID?.trim(), client_secret: process.env.GITHUB_CLIENT_SECRET?.trim(), code, redirect_uri: redirect }),
   });
-  const { access_token: token } = (await res.json()) as { access_token?: string };
-  if (!token) return null;
+  const { access_token: token, error } = (await res.json()) as { access_token?: string; error?: string };
+  if (!token) {
+    console.error(`GitHub 登入失敗：${error ?? res.status}`);
+    return { error: error === 'incorrect_client_credentials' || error === 'redirect_uri_mismatch' ? 'config' : 'github' };
+  }
   const user = await fetch(new URL('/user', GITHUB_API()), {
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'friend-wall' },
   });
-  return user.ok ? ((await user.json()) as { login: string }).login : null;
+  if (user.ok) return { login: ((await user.json()) as { login: string }).login };
+  console.error(`讀取 GitHub 帳號失敗：${user.status}`);
+  return { error: 'github' };
 }

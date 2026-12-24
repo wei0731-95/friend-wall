@@ -7,10 +7,10 @@ import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 
 const listen = (s: http.Server | net.Server) => new Promise<number>((done) => s.listen(0, '127.0.0.1', () => done((s.address() as AddressInfo).port)));
-let login = 'Amy';
+let login = 'Amy', refuse = '';
 const github = http.createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
-  res.end(JSON.stringify(req.url === '/user' ? { login } : { access_token: 't' }));
+  res.end(JSON.stringify(req.url === '/user' ? { login } : refuse ? { error: refuse } : { access_token: 't' }));
 });
 let pg: PGlite, socket: PGLiteSocketServer, api: typeof import('../web/lib/api.ts');
 
@@ -65,6 +65,16 @@ test('GitHub 登入：不要求權限，名單上的人才進得來', async () =
   login = 'Amy';
 });
 
+test('GitHub 登入失敗時分得出是金鑰填錯還是暫時失敗', async () => {
+  for (const [reason, shown] of [['incorrect_client_credentials', 'config'], ['redirect_uri_mismatch', 'config'], ['bad_verification_code', 'github']]) {
+    refuse = reason;
+    const { back, session } = await signIn();
+    assert.equal(back.to, `https://wall.test/?error=${shown}`);
+    assert.equal(session, undefined);
+  }
+  refuse = '';
+});
+
 test('正式環境不能用本機登入', async () => {
   assert.equal((await call('POST', '/api/auth/local', { body: { name: 'hacker' } })).status, 403);
 });
@@ -110,4 +120,14 @@ test('缺少環境變數時說明缺哪些', async () => {
   const res = await call('GET', '/api/state');
   assert.equal(res.status, 503);
   assert.match(res.data.error, /GITHUB_CLIENT_ID/);
+});
+
+test('連線字串沒寫 sslmode 時要求加密', async () => {
+  let first = '';
+  const server = net.createServer((s) => s.once('data', (d) => { first = d.toString('hex'); s.end('N'); }).on('error', () => {}));
+  const port = await listen(server);
+  const { openDb } = await import('../web/lib/db.ts');
+  await assert.rejects(openDb({ url: `postgres://u:p@127.0.0.1:${port}/x` }));
+  server.close();
+  assert.equal(first, '0000000804d2162f'); // Postgres 的 SSLRequest：帳號密碼送出前先要求加密
 });
