@@ -1,22 +1,33 @@
 import { randomBytes } from 'node:crypto';
+import manifest from '../public/bin/manifest.json' with { type: 'json' };
 import {
   cardLines, checkMajor, cleanItems, cleanPlan, cleanText, closeHelp, markRecorded, raiseHelp, readCards, settleCards, stuck, takeRecords, writeCard,
   type Card, type CardText, type Item, type PlanEdit,
 } from './cards.ts';
 import type { Db, Query, Row } from './db.ts';
 import {
-  asUnit, CLAIM, describeTask, idList, idleMinutes, ids, int, lock, notify, sameWorkspace, settleBlocks, sha256, str, TOOL_NAMES, UserError, where, type Device,
+  asUnit, claimsOf, describeTask, idList, idleMinutes, ids, int, lock, notify, sameWorkspace, settleBlocks, sha256, str, TOOL_NAMES, UserError, where, type Device,
 } from './shared.ts';
 import { overlaps, unitLabel, type Unit } from './units.ts';
 
 export { UserError };
 
-/** 一面牆只給一個 repo 用，避免不同專案的檔名混在一起。 */
-async function checkRepo(q: Query, repo: string) {
-  if (!repo) return;
-  await q(`insert into wall.meta (key, value) values ('repo', $1) on conflict (key) do nothing`, [repo]);
-  const [row] = await q(`select value from wall.meta where key = 'repo'`);
-  if (row.value.toLowerCase() !== repo.toLowerCase()) throw new UserError(`這面牆是給 ${row.value} 用的，不能連到 ${repo}`, 409);
+const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
+
+/** 這台電腦正在做的專案。第一次出現就建立，不用另外設定。 */
+async function openProject(q: Query, device: Device, repo: string, watching: boolean): Promise<Row> {
+  if (!REPO.test(repo)) throw new UserError('看不懂專案名稱');
+  let [project] = await q(`select * from wall.projects where lower(repo) = lower($1)`, [repo]);
+  if (!project) {
+    [project] = await q(`insert into wall.projects (repo) values ($1) returning *`, [repo]);
+    await q(`update wall.tasks set project_id = $1 where project_id is null`, [project.id]); // 還沒有專案時先寫下的待辦
+  }
+  if (project.hidden_at && !watching) await q(`update wall.projects set hidden_at = null where id = $1`, [project.id]);
+  await q(
+    `insert into wall.device_projects (device_id, project_id) values ($1, $2) on conflict (device_id, project_id) do update set last_seen_at = now()`,
+    [device.id, project.id],
+  );
+  return project;
 }
 
 export type Conflict = {
@@ -83,7 +94,10 @@ export type SyncResult = {
   title: string | null;
   /** 要寫進 PLAN.md 的決定 */
   records: { id: number; text: string }[];
+  /** 網站上小程式的版本，不一樣就會自動更新 */
+  cli: string | null;
 };
+const cliVersion = () => (process.env.WALL_CLI_VERSION ?? manifest.version) || null;
 
 function cleanUnits(list: unknown): Unit[] {
   if (!Array.isArray(list)) return [];
@@ -133,7 +147,7 @@ async function finishTasks(q: Query) {
   );
 }
 
-async function currentTask(q: Query, device: Device, body: SyncBody, create: boolean): Promise<Row | null> {
+async function currentTask(q: Query, project: Row, device: Device, body: SyncBody, create: boolean): Promise<Row | null> {
   const [found] = body.event === 'watch'
     ? await q(
         `select * from wall.tasks where device_id = $1 and workspace = $2 and status not in ('archived','todo')
@@ -141,15 +155,16 @@ async function currentTask(q: Query, device: Device, body: SyncBody, create: boo
         [device.id, body.workspace],
       )
     : await q(
-        `select * from wall.tasks where device_id = $1 and session_id = $2 and status not in ('done','archived')
+        // 同一個對話可能同時改兩個專案，各算各的。
+        `select * from wall.tasks where device_id = $1 and session_id = $2 and project_id = $3 and status not in ('done','archived')
          order by id desc limit 1`,
-        [device.id, body.session],
+        [device.id, body.session, project.id],
       );
   if (found || !create) return found ?? null;
   const [made] = await q(
-    `insert into wall.tasks (member_id, device_id, tool, session_id, workspace, branch, status)
-     values ($1, $2, $3, $4, $5, $6, 'session') returning *`,
-    [device.member_id, device.id, body.tool ?? 'manual', body.session ?? null, body.workspace, body.branch],
+    `insert into wall.tasks (member_id, device_id, tool, session_id, workspace, branch, status, project_id)
+     values ($1, $2, $3, $4, $5, $6, 'session', $7) returning *`,
+    [device.member_id, device.id, body.tool ?? 'manual', body.session ?? null, body.workspace, body.branch, project.id],
   );
   return made;
 }
@@ -182,11 +197,11 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
 
   return db.tx(async (q) => {
     await lock(q);
-    await checkRepo(q, str(input.repo, 200));
+    const project = await openProject(q, device, str(input.repo, 200), body.event === 'watch');
     await q(`update wall.devices set last_seen_at = now() where id = $1`, [device.id]);
 
     const quiet = body.event === 'stop' || body.event === 'end' || body.event === 'watch';
-    let task = await currentTask(q, device, body, !quiet || Boolean(body.scan?.units.length));
+    let task = await currentTask(q, project, device, body, !quiet || Boolean(body.scan?.units.length));
     if (task && body.event !== 'watch') {
       const turn = { start: 'waiting', stop: 'waiting', end: 'ended' }[body.event as string] ?? 'working';
       [task] = await q(
@@ -198,12 +213,12 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
 
     if (body.merged!.length) {
       await markMerged(q, body.merged!);
-      if (body.scan?.main) await q(`insert into wall.meta (key, value) values ('main', $1) on conflict (key) do update set value = excluded.value`, [body.scan.main]);
+      if (body.scan?.main) [project.main_sha] = [body.scan.main, await q(`update wall.projects set main_sha = $2 where id = $1`, [project.id, body.scan.main])];
     }
     if (body.dropped!.length) await dropClaims(q, device, body);
     if (task && body.begin) task = await beginTask(q, device, body, task);
     if (task && body.scan) await applyScan(q, device, body, task);
-    const gate = body.scan ? await checkMajor(q, device, body, task, body.scan.items!, body.scan.plan ?? null) : null;
+    const gate = body.scan ? await checkMajor(q, project.id, device, body, task, body.scan.items!, body.scan.plan ?? null) : null;
     if (task) {
       for (const card of body.cards!) await writeCard(q, task, card);
       if (body.stuck) await stuck(q, task, body.stuck);
@@ -217,9 +232,9 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
     }
     if (body.place) {
       await q(
-        `insert into wall.places (device_id, workspace, state) values ($1, $2, $3)
-         on conflict (device_id, workspace) do update set state = excluded.state, updated_at = now()`,
-        [device.id, body.workspace, body.place],
+        `insert into wall.places (device_id, workspace, state, project_id) values ($1, $2, $3, $4)
+         on conflict (device_id, workspace) do update set state = excluded.state, project_id = excluded.project_id, updated_at = now()`,
+        [device.id, body.workspace, body.place, project.id],
       );
     }
     await markRecorded(q, ids(input.recorded), ids(input.unrecorded));
@@ -253,9 +268,8 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
       if (body.event === 'prompt') overview = await freshOverview(q, device, body, task);
     }
 
-    const open = await q(`select id, file, unit, hash, line_count, main_sha, branch, device_id, workspace, kind from wall.claims where released_at is null`);
+    const open = await q(claimsOf(project.id));
     const mine = open.filter((c) => sameWorkspace(c, device.id, body.workspace));
-    const [main] = await q(`select value from wall.meta where key = 'main'`);
     const waiting = task ? await q(`select 1 from wall.blocks where blocked_task = $1 and resolved_at is null limit 1`, [task.id]) : [];
     const [now] = await q(
       `select bool_or(turn = 'working' and last_active_at > now() - make_interval(secs => $3::float8) and ($4::int is null or id <> $4)) as working,
@@ -273,13 +287,14 @@ export async function sync(db: Db, device: Device, input: SyncBody): Promise<Syn
       claims: open
         .filter((c) => c.kind === 'edit')
         .map((c) => ({ id: c.id, file: c.file, unit: c.unit, hash: c.hash, lines: c.line_count, main: c.main_sha, branch: c.branch, mine: sameWorkspace(c, device.id, body.workspace) })),
-      main: main?.value ?? null,
+      main: project.main_sha ?? null,
       busy: mine.some((c) => c.kind !== 'plan') || waiting.length > 0 || Boolean(now.pending),
       working: Boolean(now.working),
       gate,
       merge: body.event === 'watch' && Boolean(now.asked) && !now.working,
       title: task?.title ?? null,
-      records: body.event === 'watch' ? await takeRecords(q, device, body.workspace) : [],
+      records: body.event === 'watch' ? await takeRecords(q, project.id) : [],
+      cli: cliVersion(),
     };
   });
 }
@@ -326,7 +341,7 @@ async function dropClaims(q: Query, device: Device, body: SyncBody) {
 async function beginTask(q: Query, device: Device, body: SyncBody, task: Row): Promise<Row> {
   const { title, files, todo } = body.begin!;
   if (todo) {
-    const [card] = await q(`select title from wall.tasks where id = $1 and status = 'todo'`, [todo]);
+    const [card] = await q(`select title from wall.tasks where id = $1 and status = 'todo' and project_id = $2`, [todo, task.project_id]);
     if (card) {
       await q(`update wall.tasks set status = 'archived' where id = $1`, [todo]);
       body.begin!.title = card.title;
@@ -340,9 +355,9 @@ async function beginTask(q: Query, device: Device, body: SyncBody, task: Row): P
       : [];
     if (held) {
       [task] = await q(
-        `insert into wall.tasks (member_id, device_id, tool, session_id, workspace, branch, status)
-         values ($1, $2, $3, $4, $5, $6, 'doing') returning *`,
-        [device.member_id, device.id, body.tool, body.session, body.workspace, body.branch],
+        `insert into wall.tasks (member_id, device_id, tool, session_id, workspace, branch, status, project_id)
+         values ($1, $2, $3, $4, $5, $6, 'doing', $7) returning *`,
+        [device.member_id, device.id, body.tool, body.session, body.workspace, body.branch, task.project_id],
       );
     }
     [task] = await q(
@@ -396,7 +411,7 @@ async function started(q: Query, task: Row, files: string[]) {
 /** 同一個檔案、不同位置：兩邊都能改，但都要知道。每一對任務每個檔案只提醒一次。 */
 async function remindSameFile(q: Query, device: Device, body: SyncBody, task: Row, units: Unit[]) {
   const files = new Set(units.map((u) => u.file));
-  const others = (await q(CLAIM)).filter((c) => files.has(c.file) && !sameWorkspace(c, device.id, body.workspace));
+  const others = (await q(claimsOf(task.project_id))).filter((c) => files.has(c.file) && !sameWorkspace(c, device.id, body.workspace));
   if (!others.length) return;
   const [me] = await q(`select t.*, m.name as who from wall.tasks t join wall.members m on m.id = t.member_id where t.id = $1`, [task.id]);
   for (const c of others) {
@@ -408,7 +423,7 @@ async function remindSameFile(q: Query, device: Device, body: SyncBody, task: Ro
 }
 
 async function checkUnits(q: Query, device: Device, body: SyncBody, task: Row): Promise<Conflict[]> {
-  const open = await q(`${CLAIM} and c.kind in ('hold','edit')`);
+  const open = await q(`${claimsOf(task.project_id)} and c.kind in ('hold','edit')`);
   const others = open.filter((c) => !sameWorkspace(c, device.id, body.workspace));
   const hits = others.filter((c) => body.check!.some((u) => overlaps(asUnit(c), u)));
 
@@ -462,7 +477,7 @@ async function checkUnits(q: Query, device: Device, body: SyncBody, task: Row): 
 /** 用這個工作目錄實際的修改，對齊伺服器上的登記。 */
 async function applyScan(q: Query, device: Device, body: SyncBody, task: Row) {
   const units = body.scan!.units;
-  const open = await q(`${CLAIM} and c.kind in ('hold','edit')`);
+  const open = await q(`${claimsOf(task.project_id)} and c.kind in ('hold','edit')`);
   // 沒 commit 的修改會跟著換分支，所以其他分支的登記也拿來對，對上就移過來。
   const mine = open.filter((c) => sameWorkspace(c, device.id, body.workspace));
   const others = open.filter((c) => !sameWorkspace(c, device.id, body.workspace));
@@ -507,8 +522,8 @@ async function applyScan(q: Query, device: Device, body: SyncBody, task: Row) {
 }
 
 async function freshOverview(q: Query, device: Device, body: SyncBody, task: Row): Promise<string | null> {
-  const claims = (await q(`${CLAIM} order by c.id`)).filter((c) => !sameWorkspace(c, device.id, body.workspace));
-  const todos = await q(`select id, title from wall.tasks where status = 'todo' order by id limit 10`);
+  const claims = (await q(`${claimsOf(task.project_id)} order by c.id`)).filter((c) => !sameWorkspace(c, device.id, body.workspace));
+  const todos = await q(`select id, title from wall.tasks where status = 'todo' and project_id = $1 order by id limit 10`, [task.project_id]);
   const byTask = Map.groupBy(claims, (c) => c.task_id as number);
   const lines = [...byTask.values()].slice(0, 12).map((list) => {
     const edits = list.filter((c) => c.kind !== 'plan').slice(0, 15).map(where);
@@ -516,7 +531,7 @@ async function freshOverview(q: Query, device: Device, body: SyncBody, task: Row
     return `- ${describeTask(list[0])}：${[edits.length && `正在改、還沒併回主線：${edits.join('、')}`, plans.length && `打算改：${plans.join('、')}`].filter(Boolean).join('；')}`;
   });
   if (todos.length) lines.push(`- 待辦：${todos.map((t) => `任務 ${t.id} ${t.title}`).join('、')}`);
-  lines.push(...(await cardLines(q, device.member_id)));
+  lines.push(...(await cardLines(q, device.member_id, task.project_id)));
   const text = lines.join('\n');
   const hash = sha256(text);
   if (hash === task.overview_hash || (!text && !task.overview_hash)) return null;
@@ -544,36 +559,50 @@ export type Worker = {
 };
 export type State = {
   me: { id: number; login: string; name: string };
+  /** 目前看的專案；還沒接上任何專案就是 null */
+  project: number | null;
   repo: string | null;
+  projects: { id: number; repo: string; mine: boolean }[];
   now: string;
   workers: Worker[];
   cards: Card[];
   board: { id: number; title: string | null; who: string | null; memberId: number | null; status: 'todo' | 'doing' | 'done'; note: string | null; at: string }[];
   collisions: { file: string; label: string; who: string[] }[];
   avoided: { total: number; days: { day: string; count: number }[]; recent: { file: string; label: string; blocked: string; blocker: string; at: string }[] };
-  members: { id: number; login: string; name: string; devices: { id: number; name: string; lastSeenAt: string | null; place: 'latest' | 'dirty' | 'conflict' | null }[] }[];
+  members: { id: number; login: string; name: string; devices: { id: number; name: string; lastSeenAt: string | null; here: boolean; place: 'latest' | 'dirty' | 'conflict' | null }[] }[];
 };
 
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 
-export async function readState(db: Db, me: Row): Promise<State> {
+/** want 沒指定或已經不在了，就看自己最近在做的專案。 */
+export async function readState(db: Db, me: Row, want?: number | null): Promise<State> {
   return db.tx(async (q) => {
     await lock(q);
     await sweep(q);
     await finishTasks(q);
-    const claims = await q(`${CLAIM} order by c.file, c.line_start, c.unit`);
+    const projects = await q(
+      `select p.id, p.repo, max(x.last_seen_at) as seen from wall.projects p
+       left join (wall.device_projects x join wall.devices d on d.id = x.device_id and d.member_id = $1 and d.revoked_at is null) on x.project_id = p.id
+       where p.hidden_at is null group by p.id order by seen desc nulls last, p.id`,
+      [me.id],
+    );
+    const project: Row | undefined = projects.find((p) => p.id === want) ?? projects[0];
+    const here = project?.id ?? 0;
+    const claims = await q(`${claimsOf(here)} order by c.file, c.line_start, c.unit`);
     const blocks = await q(
       `select b.*, m.name as who from wall.blocks b join wall.tasks t on t.id = b.blocker_task join wall.members m on m.id = t.member_id
-       where b.resolved_at is null or b.resolved_at > now() - interval '1 day' order by b.id`,
+       where t.project_id = $1 and (b.resolved_at is null or b.resolved_at > now() - interval '1 day') order by b.id`,
+      [here],
     );
     const tasks = await q(
       `select t.*, m.name as who, extract(epoch from now() - t.last_active_at) / 60 as idle,
          (select max(n.last_active_at) from wall.tasks n where n.device_id = t.device_id and n.workspace = t.workspace) as touched_at
-       from wall.tasks t join wall.members m on m.id = t.member_id where t.status in ('session','doing') and t.session_id is not null
-          or exists (select 1 from wall.claims c where c.task_id = t.id and c.released_at is null)
+       from wall.tasks t join wall.members m on m.id = t.member_id where t.project_id = $1 and (t.status in ('session','doing') and t.session_id is not null
+          or exists (select 1 from wall.claims c where c.task_id = t.id and c.released_at is null))
        order by t.last_active_at desc`,
+      [here],
     );
-    const cards = await readCards(q, me);
+    const cards = await readCards(q, me, here);
     const swaps = await q(`select (data->>'block')::int as block from wall.cards where kind = 'swap' and status = 'open'`);
     const helps = await q(`select task_id, kind, status, decided_at from wall.cards where (kind = 'help' and status = 'open')
          or (decided_at > now() - interval '1 day' and (kind = 'help' and helper_id is not null or kind = 'choice' and status in ('yes','no')))`);
@@ -621,29 +650,35 @@ export async function readState(db: Db, me: Row): Promise<State> {
     const board = await q(
       `select t.id, t.title, t.status, t.member_id, t.merge_state, t.merge_note, m.name as who, coalesce(t.done_at, t.last_active_at) as at from wall.tasks t
        left join wall.members m on m.id = t.member_id
-       where t.status in ('todo','doing') or (t.status = 'done' and t.done_at > now() - interval '14 days')
+       where t.project_id = $1 and (t.status in ('todo','doing') or (t.status = 'done' and t.done_at > now() - interval '14 days'))
        order by coalesce(t.done_at, t.created_at) desc limit 200`,
+      [here],
     );
-    const [{ total }] = await q(`select count(*)::int as total from wall.blocks`);
+    const [{ total }] = await q(`select count(*)::int as total from wall.blocks b join wall.tasks t on t.id = b.blocked_task where t.project_id = $1`, [here]);
     const days = await q(
-      `select to_char(d, 'YYYY-MM-DD') as day, (select count(*)::int from wall.blocks b where (b.created_at at time zone 'Asia/Taipei')::date = d::date) as count
+      `select to_char(d, 'YYYY-MM-DD') as day, (select count(*)::int from wall.blocks b join wall.tasks t on t.id = b.blocked_task where t.project_id = $1 and (b.created_at at time zone 'Asia/Taipei')::date = d::date) as count
        from generate_series((now() at time zone 'Asia/Taipei')::date - 6, (now() at time zone 'Asia/Taipei')::date, interval '1 day') d order by d`,
+      [here],
     );
     const recent = await q(
       `select b.*, m1.name as blocked, m2.name as blocker from wall.blocks b
        join wall.tasks t1 on t1.id = b.blocked_task join wall.members m1 on m1.id = t1.member_id
        join wall.tasks t2 on t2.id = b.blocker_task join wall.members m2 on m2.id = t2.member_id
-       order by b.created_at desc limit 5`,
+       where t1.project_id = $1 order by b.created_at desc limit 5`,
+      [here],
     );
     const members = await q(`select id, login, name from wall.members where active order by id`);
-    const [repo] = await q(`select value from wall.meta where key = 'repo'`);
     const devices = await q(
-      `select d.id, d.member_id, d.name, d.last_seen_at, (select state from wall.places p where p.device_id = d.id order by updated_at desc limit 1) as place
+      `select d.id, d.member_id, d.name, d.last_seen_at, exists (select 1 from wall.device_projects x where x.device_id = d.id and x.project_id = $1) as here,
+         (select state from wall.places p where p.device_id = d.id and p.project_id = $1 order by updated_at desc limit 1) as place
        from wall.devices d where revoked_at is null order by id`,
+      [here],
     );
     return {
       me: { id: me.id, login: me.login, name: me.name },
-      repo: repo?.value ?? null,
+      project: project?.id ?? null,
+      repo: project?.repo ?? null,
+      projects: projects.map((p) => ({ id: p.id, repo: p.repo, mine: Boolean(p.seen) })).sort((a, b) => a.repo.localeCompare(b.repo)),
       now: new Date().toISOString(),
       workers,
       cards,
@@ -658,16 +693,16 @@ export async function readState(db: Db, me: Row): Promise<State> {
         id: m.id,
         login: m.login,
         name: m.name,
-        devices: devices.filter((d) => d.member_id === m.id).map((d) => ({ id: d.id, name: d.name, lastSeenAt: iso(d.last_seen_at), place: d.place ?? null })),
+        devices: devices.filter((d) => d.member_id === m.id).map((d) => ({ id: d.id, name: d.name, lastSeenAt: iso(d.last_seen_at), here: d.here, place: d.place ?? null })),
       })),
     };
   });
 }
 
-export async function addTodo(db: Db, title: unknown) {
+export async function addTodo(db: Db, project: number, title: unknown) {
   const name = str(title, 80);
   if (!name) throw new UserError('請輸入任務名稱');
-  await db.tx((q) => q(`insert into wall.tasks (title, status, turn) values ($1, 'todo', 'ended')`, [name]));
+  await db.tx((q) => q(`insert into wall.tasks (title, status, turn, project_id) values ($1, 'todo', 'ended', $2)`, [name, project]));
 }
 
 export async function moveTask(db: Db, id: number, status: unknown) {
@@ -735,6 +770,8 @@ export async function removeMember(db: Db, id: number, me: Row) {
   });
 }
 
+export const rememberGithub = (db: Db, id: number, githubId: number) => db.tx((q) => q(`update wall.members set github_id = $2 where id = $1`, [id, githubId]));
+
 export async function findMember(db: Db, by: { id?: number; login?: string }): Promise<Row | null> {
   const [row] = await db.tx((q) =>
     q(`select id, login, name from wall.members where active and (id = $1 or login = $2)`, [by.id ?? null, by.login?.toLowerCase() ?? null]),
@@ -743,31 +780,107 @@ export async function findMember(db: Db, by: { id?: number; login?: string }): P
 }
 
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const randomCode = (size: number) => [...randomBytes(size)].map((b) => CODE_CHARS[b % CODE_CHARS.length]).join('').replace(/(.{4})(?=.)/g, '$1-');
+const codeOf = (v: unknown) => str(v, 40).toUpperCase();
 
-/** 一次性連線碼，10 分鐘有效，只能替自己的電腦產生。 */
+/** 邀請朋友的連結：三天內有效，只能用一次。 */
 export async function createInvite(db: Db, me: Row): Promise<string> {
-  const code = [...randomBytes(12)].map((b) => CODE_CHARS[b % CODE_CHARS.length]).join('').replace(/(.{4})(?=.)/g, '$1-');
+  const code = randomCode(20);
   await db.tx(async (q) => {
     await q(`delete from wall.invites where expires_at < now()`);
-    await q(`insert into wall.invites (code_hash, member_id, expires_at) values ($1, $2, now() + interval '10 minutes')`, [sha256(code), me.id]);
+    await q(`insert into wall.invites (code_hash, member_id, expires_at) values ($1, $2, now() + interval '3 days')`, [sha256(code), me.id]);
   });
   return code;
 }
 
-export async function joinDevice(db: Db, code: unknown, deviceName: unknown, repo: unknown) {
-  const token = `wall_${randomBytes(32).toString('base64url')}`;
-  const name = await db.tx(async (q) => {
-    await checkRepo(q, str(repo, 200));
-    const [invite] = await q(
-      `update wall.invites i set used_at = now() from wall.members m
-       where m.id = i.member_id and m.active and i.code_hash = $1 and i.used_at is null and i.expires_at > now() returning i.member_id, m.name`,
-      [sha256(str(code, 40).toUpperCase())],
-    );
-    if (!invite) throw new UserError('連線碼不對、用過了，或已經過期。請到協作牆重新產生。', 401);
-    await q(`insert into wall.devices (member_id, name, token_hash, last_seen_at) values ($1, $2, $3, now())`, [invite.member_id, str(deviceName, 60) || '未命名電腦', sha256(token)]);
-    return invite.name as string;
+/** 誰邀請的；連結失效就是 null。 */
+export async function readInvite(db: Db, code: unknown): Promise<string | null> {
+  const [row] = await db.tx((q) =>
+    q(`select m.name from wall.invites i join wall.members m on m.id = i.member_id and m.active where i.code_hash = $1 and i.used_at is null and i.expires_at > now()`, [sha256(codeOf(code))]),
+  );
+  return row?.name ?? null;
+}
+
+/** GitHub 已經確認過這個人是誰，再用連結讓他加入。 */
+export async function acceptInvite(db: Db, code: unknown, login: string): Promise<boolean> {
+  const [row] = await db.tx((q) =>
+    q(
+      `update wall.invites i set used_at = now() from wall.members m where m.id = i.member_id and m.active and i.code_hash = $1 and i.used_at is null and i.expires_at > now() returning 1`,
+      [sha256(codeOf(code))],
+    ),
+  );
+  if (row) await addMember(db, login);
+  return Boolean(row);
+}
+
+const PENDING = 200;
+
+/** 一台電腦想連接：先給它代碼，等成員在瀏覽器按同意。還沒有人登入，所以限制數量。 */
+export async function askConnect(db: Db, deviceName: unknown, repo: unknown) {
+  const [name, project] = [str(deviceName, 60) || '未命名電腦', str(repo, 200)];
+  if (!REPO.test(project)) throw new UserError('看不懂專案名稱');
+  const [code, secret] = [randomCode(8), randomBytes(32).toString('base64url')];
+  await db.tx(async (q) => {
+    await q(`delete from wall.connects where expires_at < now()`);
+    const [{ n }] = await q(`select count(*)::int as n from wall.connects`);
+    if (n >= PENDING) throw new UserError('現在太多電腦在等連接，請 10 分鐘後再試', 429);
+    await q(`insert into wall.connects (code, secret_hash, device, repo, expires_at) values ($1, $2, $3, $4, now() + interval '10 minutes')`, [code, sha256(secret), name, project]);
   });
-  return { token, name };
+  return { code, secret };
+}
+
+export type ConnectRequest = { code: string; device: string; repo: string; known: boolean };
+export async function readConnect(db: Db, code: unknown): Promise<ConnectRequest | null> {
+  const [row] = await db.tx((q) =>
+    q(
+      `select c.code, c.device, c.repo, exists (select 1 from wall.projects p where lower(p.repo) = lower(c.repo)) as known
+       from wall.connects c where c.code = $1 and c.member_id is null and c.expires_at > now()`,
+      [codeOf(code)],
+    ),
+  );
+  return (row as ConnectRequest) ?? null;
+}
+
+export async function answerConnect(db: Db, me: Row, code: unknown, allow: boolean) {
+  const [row] = await db.tx((q) =>
+    allow
+      ? q(`update wall.connects set member_id = $2 where code = $1 and member_id is null and expires_at > now() returning 1`, [codeOf(code), me.id])
+      : q(`delete from wall.connects where code = $1 and member_id is null returning 1`, [codeOf(code)]),
+  );
+  if (!row) throw new UserError('這個代碼已經用過或過期了，請在電腦上重新執行一次', 410);
+}
+
+/** 電腦來問按了沒。金鑰只給一次。 */
+export async function takeConnect(db: Db, secret: unknown) {
+  return db.tx(async (q) => {
+    const [row] = await q(
+      `select c.*, m.name, m.active from wall.connects c left join wall.members m on m.id = c.member_id where c.secret_hash = $1 and c.expires_at > now() for update of c`,
+      [sha256(str(secret, 100))],
+    );
+    if (!row) throw new UserError('沒有連接：代碼過期了，或在瀏覽器按了「不是我」。請再執行一次。', 410);
+    if (!row.member_id) return {};
+    await q(`delete from wall.connects where code = $1`, [row.code]);
+    if (!row.active) throw new UserError('你已經不在成員名單裡了', 403);
+    const token = `wall_${randomBytes(32).toString('base64url')}`;
+    await q(`insert into wall.devices (member_id, name, token_hash, last_seen_at) values ($1, $2, $3, now())`, [row.member_id, row.device, sha256(token)]);
+    return { token, name: row.name as string };
+  });
+}
+
+/** 沒設定過 Git 的人，用 GitHub 的匿名信箱存檔，紀錄才會算在他的帳號。 */
+export async function whoIs(db: Db, device: Device) {
+  const [m] = await db.tx((q) => q(`select login, name, github_id from wall.members where id = $1`, [device.member_id]));
+  return { name: m.name, email: `${m.github_id ? `${m.github_id}+` : ''}${m.login}@users.noreply.github.com` };
+}
+
+/** 從牆上拿掉一個專案。之後有人再用 AI 做它，就會自己回來。 */
+export async function hideProject(db: Db, id: number) {
+  await db.tx(async (q) => {
+    await lock(q);
+    await q(`update wall.projects set hidden_at = now() where id = $1`, [id]);
+    await q(`update wall.claims c set released_at = now(), release_reason = 'removed' from wall.tasks t where t.id = c.task_id and t.project_id = $1 and c.released_at is null`, [id]);
+    await settleBlocks(q, 'manual');
+  });
 }
 
 export async function findDevice(db: Db, token: string): Promise<Device | null> {
@@ -777,7 +890,7 @@ export async function findDevice(db: Db, token: string): Promise<Device | null> 
   return (row as Device) ?? null;
 }
 
-export async function revokeDevice(db: Db, id: number, me: Row) {
-  const [row] = await db.tx((q) => q(`update wall.devices set revoked_at = now() where id = $1 and member_id = $2 and revoked_at is null returning id`, [id, me.id]));
+export async function revokeDevice(db: Db, id: number, memberId: number) {
+  const [row] = await db.tx((q) => q(`update wall.devices set revoked_at = now() where id = $1 and member_id = $2 and revoked_at is null returning id`, [id, memberId]));
   if (!row) throw new UserError('只能移除自己的電腦', 403);
 }

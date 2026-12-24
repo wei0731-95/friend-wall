@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { baseUrl, cookie, dataDir, githubLogin, githubLoginUrl, isLocal, isLoopback, missingConfig, readCookie, sign, verify } from './auth.ts';
+import { baseUrl, cookie, dataDir, githubLogin, githubLoginUrl, isLocal, isLoopback, missingConfig, readCookie, safeNext, sign, verify } from './auth.ts';
 import * as cards from './cards.ts';
 import { openDb, type Db, type Row } from './db.ts';
 import * as wall from './service.ts';
@@ -69,13 +69,19 @@ async function route(req: Request): Promise<Response> {
 
   // ── 電腦上的小程式 ──
   if (parts[0] === 'cli') {
-    if (key === 'POST cli/join') {
+    if (key === 'POST cli/connect') {
       const body = await readBody(req);
-      return json(await wall.joinDevice(db, body.code, body.device, body.repo));
+      return json(await wall.askConnect(db, body.device, body.repo));
     }
+    if (key === 'POST cli/connect/poll') return json(await wall.takeConnect(db, (await readBody(req)).secret));
     const device = await wall.findDevice(db, (req.headers.get('authorization') ?? '').replace(/^Bearer /, ''));
-    if (!device) throw new wall.UserError('這台電腦還沒連線，或已經被移除。請重新執行 wall join。', 401);
+    if (!device) throw new wall.UserError('這台電腦還沒連線，或已經被移除。請在專案資料夾執行 git wall connect。', 401);
     if (key === 'POST cli/sync') return json(await wall.sync(db, device, await readBody(req)));
+    if (key === 'POST cli/me') return json(await wall.whoIs(db, device));
+    if (key === 'POST cli/leave') {
+      await wall.revokeDevice(db, device.id, device.member_id);
+      return json({ ok: true });
+    }
     throw new wall.UserError('找不到', 404);
   }
 
@@ -85,17 +91,21 @@ async function route(req: Request): Promise<Response> {
   const callback = `${base}/api/auth/callback`;
   if (key === 'GET auth/login' && !isLocal()) {
     const state = randomBytes(16).toString('hex');
-    return redirect(githubLoginUrl(state, callback), [cookie(STATE, sign(state, 600), 600, secure)]);
+    return redirect(githubLoginUrl(state, callback), [cookie(STATE, sign(`${state}|${safeNext(searchParams.get('next'))}`, 600), 600, secure)]);
   }
   if (key === 'GET auth/callback' && !isLocal()) {
-    const state = verify(readCookie(req, STATE));
+    const [state, to] = verify(readCookie(req, STATE))?.split('|') ?? [];
     const clear = cookie(STATE, '', 0, secure);
     if (!state || state !== searchParams.get('state')) return redirect(`${base}/?error=expired`, [clear]);
     const result = await githubLogin(searchParams.get('code') ?? '', callback);
     if ('error' in result) return redirect(`${base}/?error=${result.error}`, [clear]);
-    const member = await wall.findMember(db, { login: result.login });
-    if (!member) return redirect(`${base}/?error=not_member`, [clear]);
-    return redirect(`${base}/`, [clear, cookie(SESSION, sign(String(member.id), MONTH), MONTH, secure)]);
+    const next = safeNext(to);
+    const invite = next.match(/^\/invite\?code=(.+)/)?.[1];
+    let member = await wall.findMember(db, { login: result.login });
+    if (!member && invite && (await wall.acceptInvite(db, invite, result.login))) member = await wall.findMember(db, { login: result.login });
+    if (!member) return redirect(`${base}/?error=${invite ? 'invite' : 'not_member'}`, [clear]);
+    if (Number.isSafeInteger(result.id)) await wall.rememberGithub(db, member.id, result.id);
+    return redirect(base + (invite ? '/' : next), [clear, cookie(SESSION, sign(String(member.id), MONTH), MONTH, secure)]);
   }
 
   // 改資料的請求必須來自這個網站本身。
@@ -115,11 +125,16 @@ async function route(req: Request): Promise<Response> {
   // ── 儀表 ──
   const me = await currentMember(req, db);
   if (!me) throw new wall.UserError('請先登入', 401);
+  const project = Number(searchParams.get('project')) || null;
+  const needProject = () => {
+    if (!project) throw new wall.UserError('請先選一個專案');
+    return project;
+  };
   switch (key) {
     case 'GET state':
-      return json(await wall.readState(db, me));
+      break;
     case 'POST tasks':
-      await wall.addTodo(db, (await readBody(req)).title);
+      await wall.addTodo(db, needProject(), (await readBody(req)).title);
       break;
     case 'PATCH tasks/:id':
       await wall.moveTask(db, id, (await readBody(req)).status);
@@ -129,7 +144,7 @@ async function route(req: Request): Promise<Response> {
       await wall.setMerge(db, id, me, req.method === 'POST');
       break;
     case 'POST cards':
-      await cards.createPlan(db, me, await readBody(req));
+      await cards.createPlan(db, me, needProject(), await readBody(req));
       break;
     case 'PATCH cards/:id':
       await cards.editPlan(db, me, id, await readBody(req));
@@ -156,12 +171,22 @@ async function route(req: Request): Promise<Response> {
       await wall.removeMember(db, id, me);
       break;
     case 'DELETE devices/:id':
-      await wall.revokeDevice(db, id, me);
+      await wall.revokeDevice(db, id, me.id);
+      break;
+    case 'DELETE projects/:id':
+      await wall.hideProject(db, id);
       break;
     case 'POST invites':
-      return json({ code: await wall.createInvite(db, me), server: base });
+      return json({ url: `${base}/invite?code=${await wall.createInvite(db, me)}` });
+    case 'GET connect':
+      return json(await wall.readConnect(db, searchParams.get('code')));
+    case 'POST connect': {
+      const body = await readBody(req);
+      await wall.answerConnect(db, me, body.code, body.allow === true);
+      return json({ ok: true });
+    }
     default:
       throw new wall.UserError('找不到', 404);
   }
-  return json(await wall.readState(db, me));
+  return json(await wall.readState(db, me, project));
 }

@@ -1,9 +1,8 @@
 node_modules/
+target/
 .next/
-dist/
 .data/
 .env
 .env.local
-web/public/wall-cli.tgz
 *.tsbuildinfo
 next-env.d.ts

@@ -1,11 +1,13 @@
 // 模擬一個小團隊：一個遠端 repo、每人一份 clone、各自的 ~/.wall，走真正的 hooks 指令。
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { getDb, handleApi } from '../web/lib/api.ts';
+import { installScript } from '../web/lib/install.ts';
 import type { State } from '../web/lib/service.ts';
 
 const temps: string[] = [];
@@ -22,7 +24,12 @@ process.on('exit', () => {
     }
   }
 });
-const bin = path.resolve(import.meta.dirname, '../cli/dist/bin.mjs');
+const windows = process.platform === 'win32';
+export const bin = process.env.WALL_BIN ?? path.resolve(import.meta.dirname, '..', process.env.CARGO_TARGET_DIR ?? 'cli/target', 'debug', windows ? 'wall.exe' : 'wall');
+if (!existsSync(bin)) throw new Error(`找不到 ${bin}，先執行 npm run build:cli`);
+process.env.WALL_CLI_VERSION ??= ''; // 測試時不要自動更新
+export const downloads: Record<string, () => Buffer> = {};
+downloads[`/bin/wall-${windows ? 'windows' : process.platform === 'darwin' ? 'mac' : 'linux'}-${process.arch}.gz`] = () => gzipSync(readFileSync(bin), { level: 1 });
 
 export async function startServer() {
   process.env.WALL_DATA_DIR ??= temp('data');
@@ -30,9 +37,10 @@ export async function startServer() {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
     const body = Buffer.concat(chunks);
-    const response = await handleApi(
-      new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers: req.headers as any, body: body.length ? body : undefined }),
-    );
+    const request = new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers: req.headers as any, body: body.length ? body : undefined });
+    const { pathname } = new URL(request.url);
+    const script = pathname.match(/^\/install\.(sh|ps1)$/)?.[1] as 'sh' | 'ps1' | undefined;
+    const response = script ? installScript(request, script) : downloads[pathname] ? new Response(new Uint8Array(downloads[pathname]())) : await handleApi(request);
     response.headers.forEach((v, k) => k !== 'set-cookie' && res.setHeader(k, v));
     const cookies = response.headers.getSetCookie();
     if (cookies.length) res.setHeader('set-cookie', cookies);
@@ -59,12 +67,12 @@ export function sh(cwd: string, command: string, args: string[], env: Record<str
   return res.stdout.trim();
 }
 
-/** 非同步執行：伺服器在同一個程序裡，不能用 spawnSync 卡住它。 */
-export function run(cwd: string, command: string, args: string[], env: Record<string, string>, input = '') {
+/** 非同步執行：伺服器在同一個程序裡，不能用 spawnSync 卡住它。args 是 null 就當成使用者在終端機打的一整行。 */
+export function run(cwd: string, command: string, args: string[] | null, env: Record<string, string>, input = '', watch?: (out: string) => void) {
   return new Promise<{ code: number; out: string; err: string }>((done) => {
-    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, windowsHide: true });
+    const child = spawn(command, args ?? [], { cwd, env: { ...process.env, ...env }, windowsHide: true, shell: !args });
     let [out, err] = ['', ''];
-    child.stdout.on('data', (d) => (out += d));
+    child.stdout.on('data', (d) => { out += d; watch?.(out); });
     child.stderr.on('data', (d) => (err += d));
     child.on('close', (code) => done({ code: code ?? -1, out, err }));
     child.stdin.end(input);
@@ -74,11 +82,13 @@ export function run(cwd: string, command: string, args: string[], env: Record<st
 export class Web {
   url: string;
   cookie = '';
+  /** 網頁上選的專案 */
+  project: number | null = null;
   constructor(url: string) {
     this.url = url;
   }
   async call(method: string, route: string, body?: unknown, headers: Record<string, string> = {}) {
-    const res = await fetch(`${this.url}/api/${route}`, {
+    const res = await fetch(`${this.url}/api/${route}${this.project ? `${route.includes('?') ? '&' : '?'}project=${this.project}` : ''}`, {
       method, redirect: 'manual', headers: { origin: this.url, cookie: this.cookie, ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
     });
     for (const c of res.headers.getSetCookie()) this.cookie = c.split(';')[0];
@@ -105,7 +115,7 @@ export class Person {
     this.name = name;
     this.dir = dir;
     this.tool = tool;
-    this.env = { WALL_HOME: temp(`home-${name}`), WALL_NO_WATCH: '1' };
+    this.env = { WALL_HOME: temp(`home-${name}`), WALL_NO_WATCH: '1', WALL_NO_BROWSER: '1' };
   }
   git = (...args: string[]) => sh(this.dir, 'git', args);
   file = (name: string) => path.join(this.dir, name);
@@ -114,11 +124,19 @@ export class Person {
     mkdirSync(path.dirname(this.file(name)), { recursive: true });
     writeFileSync(this.file(name), text);
   }
-  wall = (...args: string[]) => run(this.dir, process.execPath, [bin, ...args], this.env);
+  wall = (...args: string[]) => run(this.dir, bin, args, this.env);
+  /** 執行連接，並在「瀏覽器」按下連接。 */
+  connect = (web: Web, ...args: string[]) => approving(web, (watch) => run(this.dir, bin, ['connect', web.url, ...args], this.env, '', watch));
+  /** 設定檔裡真正的那一行指令 */
+  #line = '';
+  get line() {
+    const file = { claude: '.claude/settings.json', codex: '.codex/hooks.json' }[this.tool];
+    return (this.#line ||= JSON.parse(this.read(file)).hooks.Stop.at(-1).hooks[0].command as string);
+  }
 
   async hook(event: string, extra: Record<string, unknown> = {}): Promise<HookResult> {
     const payload = { session_id: `${this.name}-${this.session}`, cwd: this.dir, hook_event_name: event, ...extra };
-    const res = await run(this.dir, process.execPath, ['.wall/run.mjs', 'hook', this.tool], this.env, JSON.stringify(payload));
+    const res = await run(this.dir, this.line, null, this.env, JSON.stringify(payload));
     if (res.code !== 0 || res.err) throw new Error(`hook ${event} 失敗：${res.code} ${res.err}`);
     const data = res.out ? JSON.parse(res.out) : {};
     const h = data.hookSpecificOutput ?? {};
@@ -148,17 +166,27 @@ export class Person {
     if (ok) return this.hook('PostToolUse', { ...call, tool_response: this.tool === 'codex' ? output : { stdout: output, stderr: '' } });
     return this.tool === 'codex' ? pre! : this.hook('PostToolUseFailure', { ...call, error: 'Exit code 1' });
   }
-  /** AI 執行 .wall/run.mjs 的其他指令，例如 help、plan、merge。 */
+  /** AI 執行 git wall 的指令。家目錄故意指到不存在的地方，像在沙盒裡一樣。 */
   say = (...args: string[]) =>
-    this.shell(`node .wall/run.mjs ${args[0]} …`, () => run(this.dir, process.execPath, ['.wall/run.mjs', ...args], { WALL_HOME: 'Z:/none' }));
-  /** AI 執行 .wall/run.mjs start。家目錄故意指到不存在的地方，像在沙盒裡一樣。 */
-  start = (...args: string[]) =>
-    this.shell('node .wall/run.mjs start …', () => run(this.dir, process.execPath, ['.wall/run.mjs', 'start', ...args], { WALL_HOME: 'Z:/none' }));
+    this.shell(`git wall ${args[0]} …`, async () => {
+      const res = await run(this.dir, 'git', ['wall', ...args], { WALL_HOME: path.join(this.env.WALL_HOME, 'none') });
+      if (res.code !== 0) throw new Error(`git wall ${args[0]} 失敗：${res.err}`);
+    });
+  start = (...args: string[]) => this.say('start', ...args);
   /** 用終端機指令做事，之後才跑 PostToolUse。 */
   async shell(command: string, action: () => unknown) {
     await action();
     return this.hook('PostToolUse', { tool_name: 'Bash', tool_input: { command } });
   }
+}
+
+/** 等小程式印出代碼，就用這個人的瀏覽器按「連接」。 */
+export function approving<T>(web: Web, go: (watch: (out: string) => void) => T, allow = true): T {
+  let code: string | undefined;
+  return go((out) => {
+    if (code || !(code = out.match(/connect\?code=([A-Z2-9-]+)/)?.[1])) return;
+    void web.call('POST', 'connect', { code, allow });
+  });
 }
 
 const APP = `export function login(user) {
@@ -192,29 +220,22 @@ export async function makeTeam(url: string, people: [string, 'claude' | 'codex']
       p.git('remote', 'set-head', 'origin', 'main');
     }
     const web = await new Web(url).login(name);
-    const { code } = (await web.call('POST', 'invites')).data;
-    const joined = await p.wall('join', url, code, '--name', `${name} 的電腦`);
-    if (joined.code !== 0) throw new Error(joined.err || joined.out);
-    if (!team.length) {
-      p.git('add', '-A');
-      p.git('commit', '-qm', '接上協作牆');
-      p.git('push', '-q');
-    }
+    const done = await p.connect(web, '--name', `${name} 的電腦`);
+    if (done.code !== 0) throw new Error(done.err || done.out);
+    web.project = (await web.state()).project;
     team.push(p);
     webs.push(web);
   }
   return { team, webs, origin };
 }
 
-/** 後來才加入的朋友：clone 之後只要 join，專案設定已經在裡面。 */
+/** 後來才加入的朋友：clone 之後只要連接，專案設定已經在裡面。 */
 export async function joinTeam(url: string, team: { origin: string }, name: string, tool: 'claude' | 'codex') {
   const dir = path.join(temp(name), 'app');
   sh(path.dirname(dir), 'git', ['clone', '-q', '-c', 'core.autocrlf=false', team.origin, dir]);
   const p = new Person(name, dir, tool);
-  const web = await new Web(url).login(name);
-  const { code } = (await web.call('POST', 'invites')).data;
-  const joined = await p.wall('join', url, code);
-  if (joined.code !== 0) throw new Error(joined.err || joined.out);
+  const done = await p.connect(await new Web(url).login(name));
+  if (done.code !== 0) throw new Error(done.err || done.out);
   return p;
 }
 

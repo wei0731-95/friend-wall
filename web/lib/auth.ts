@@ -64,6 +64,9 @@ export function baseUrl(req: Request): string {
 export const isLoopback = (req: Request) =>
   ['localhost', '127.0.0.1', '[::1]'].includes(new URL(`http://${req.headers.get('host') ?? 'x'}`).hostname);
 
+/** 登入後可以直接回到的頁面，只限這個網站自己的這兩頁。 */
+export const safeNext = (next: string | null) => (/^\/(connect|invite)\?code=[\w-]{1,40}$/.test(next ?? '') ? next! : '/');
+
 const GITHUB = () => process.env.GITHUB_BASE_URL || 'https://github.com';
 const GITHUB_API = () => process.env.GITHUB_API_URL || 'https://api.github.com';
 
@@ -74,7 +77,7 @@ export function githubLoginUrl(state: string, redirect: string): string {
   return url.href;
 }
 
-export async function githubLogin(code: string, redirect: string): Promise<{ login: string } | { error: 'config' | 'github' }> {
+export async function githubLogin(code: string, redirect: string): Promise<{ login: string; id: number } | { error: 'config' | 'github' }> {
   const res = await fetch(new URL('/login/oauth/access_token', GITHUB()), {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
@@ -88,7 +91,10 @@ export async function githubLogin(code: string, redirect: string): Promise<{ log
   const user = await fetch(new URL('/user', GITHUB_API()), {
     headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'friend-wall' },
   });
-  if (user.ok) return { login: ((await user.json()) as { login: string }).login };
+  if (user.ok) {
+    const { login, id } = (await user.json()) as { login: string; id: number };
+    return { login, id };
+  }
   console.error(`讀取 GitHub 帳號失敗：${user.status}`);
   return { error: 'github' };
 }

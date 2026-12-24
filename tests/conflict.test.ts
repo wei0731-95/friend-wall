@@ -19,7 +19,7 @@ test('開始任務後 5 秒內出現在儀表，而且不含提示內容', async
   const start = Date.now();
   await amy.hook('SessionStart', { source: 'startup' });
   const { context } = await amy.prompt();
-  assert.match(context!, /node \.wall\/run\.mjs start/);
+  assert.match(context!, /git wall start/);
   const state = await web.state();
   assert.ok(Date.now() - start < 5000);
   assert.equal(state.workers[0].who, 'amy');

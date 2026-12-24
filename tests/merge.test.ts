@@ -35,7 +35,7 @@ test('任務開始時自動從最新主線開分支；已經有修改就帶著�
 
 test('檢查沒過：不併回主線，貼出卡片，修改都還在', async () => {
   await ben.edit('src/auth.js', BEN('a'), BEN('BROKEN'));
-  const res = await ben.wall('merge');
+  const res = await ben.wall('merge', '--now');
   assert.equal(res.code, 1);
   assert.match(res.err, /檢查沒過：npm run test/);
   assert.match(ben.read('.wall/local/check.log'), /1 failing/);
@@ -49,7 +49,7 @@ test('檢查沒過：不併回主線，貼出卡片，修改都還在', async ()
 test('檢查通過就併回主線，任務完成，卡片自動關掉', async () => {
   await ben.edit('src/auth.js', BEN('BROKEN'), BEN('ben'));
   await ben.stop();
-  const res = await ben.wall('merge');
+  const res = await ben.wall('merge', '--now');
   assert.equal(res.code, 0, res.err);
   assert.match(res.out, /已併回主線。npm run test 通過/);
   assert.match(main(ben, 'src/auth.js'), /'ben'/);
@@ -100,7 +100,7 @@ test('併不進去：貼出卡片，兩邊的修改都還在', async () => {
   await until('amy 先併回', () => /fromAmy/.test(main(amy, 'src/auth.js')));
 
   await ben.stop();
-  const res = await ben.wall('merge');
+  const res = await ben.wall('merge', '--now');
   assert.match(res.err, /和主線的新內容衝突：src\/auth\.js/);
   assert.match(ben.read('src/auth.js'), /fromBen/);
   assert.doesNotMatch(ben.read('src/auth.js'), /<<<<|fromAmy/);

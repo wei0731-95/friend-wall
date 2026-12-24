@@ -28,6 +28,17 @@ export const CLAIM = `select c.*, t.member_id as owner, t.title, t.tool, t.statu
   from wall.claims c join wall.tasks t on t.id = c.task_id join wall.members m on m.id = t.member_id
   where c.released_at is null`;
 
+/** 一個專案裡還沒釋出的登記 */
+export const claimsOf = (project: number) => `${CLAIM} and t.project_id = ${Math.trunc(project)}`;
+
+/** 會參與這個專案的人：有電腦接上它的成員。 */
+export const participants = (q: Query, project: number) =>
+  q(
+    `select distinct m.id, m.name from wall.members m join wall.devices d on d.member_id = m.id and d.revoked_at is null
+     join wall.device_projects p on p.device_id = d.id where m.active and p.project_id = $1 order by m.id`,
+    [project],
+  );
+
 export const asUnit = (r: Row): Unit => ({ file: r.file, unit: r.unit, start: r.line_start, end: r.line_end });
 export const sameWorkspace = (r: Row, deviceId: number, workspace: string) => r.device_id === deviceId && r.workspace === workspace;
 

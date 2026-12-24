@@ -1,16 +1,16 @@
 import type { Db, Query, Row } from './db.ts';
-import { asUnit, CLAIM, describeTask, idList, ids, lock, notify, sameWorkspace, settleBlocks, sha256, str, TOOL_NAMES, UserError, where, type Device } from './shared.ts';
+import { asUnit, claimsOf, describeTask, idList, ids, lock, notify, participants, sameWorkspace, settleBlocks, sha256, str, TOOL_NAMES, UserError, where, type Device } from './shared.ts';
 import { overlaps } from './units.ts';
 
 /** 需要隊友同意的事，例如加套件。hash 是修改內容的指紋，內容變了就要重新同意。 */
 export type Item = { key: string; hash: string; file: string; text: string };
-/** AI 用 .wall/run.mjs 送來的卡片文字 */
+/** AI 用 git wall 送來的卡片文字 */
 export type CardText = { kind: 'help' | 'plan' | 'text'; id?: number; title: string; reason: string; options: string[]; urgent: boolean };
 export type PlanEdit = { hash: string; lines: string[] };
 
 const DAY = 24;
 const URGENT = 2;
-const command = (id: number) => `node .wall/run.mjs card ${id} "一句話問題" --option "目前的做法" --option "其他做法"`;
+const command = (id: number) => `git wall card ${id} "一句話問題" --option "目前的做法" --option "其他做法"`;
 
 export const cleanItems = (v: unknown): Item[] =>
   (Array.isArray(v) ? v : []).slice(0, 200).flatMap((i) => {
@@ -28,15 +28,14 @@ export const cleanText = (v: any): CardText => ({
   urgent: v?.urgent === true,
 });
 
-const teammates = (q: Query) => q(`select id, name from wall.members where active order by id`);
 const openCard = async (q: Query, key: string): Promise<Row | null> => (await q(`select * from wall.cards where key = $1 and status = 'open'`, [key]))[0] ?? null;
 
-type Draft = { kind: string; key: string; task: Row | null; member: number; title: string; detail?: string; options?: string[]; data?: object; hours?: number };
+type Draft = { project: number; kind: string; key: string; task: Row | null; member: number; title: string; detail?: string; options?: string[]; data?: object; hours?: number };
 async function insertCard(q: Query, d: Draft): Promise<Row> {
   const [card] = await q(
-    `insert into wall.cards (kind, key, task_id, member_id, title, detail, options, data, deadline)
-     values ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8::text::jsonb, now() + make_interval(hours => $9::int)) returning *`,
-    [d.kind, d.key, d.task?.id ?? null, d.member, d.title, d.detail ?? '', JSON.stringify(d.options ?? []), JSON.stringify(d.data ?? {}), d.hours ?? null],
+    `insert into wall.cards (kind, key, task_id, member_id, title, detail, options, data, deadline, project_id)
+     values ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8::text::jsonb, now() + make_interval(hours => $9::int), $10) returning *`,
+    [d.kind, d.key, d.task?.id ?? null, d.member, d.title, d.detail ?? '', JSON.stringify(d.options ?? []), JSON.stringify(d.data ?? {}), d.hours ?? null, d.project],
   );
   if (d.kind === 'plan') await agree(q, card);
   return card;
@@ -65,7 +64,7 @@ async function revise(q: Query, card: Row, to: { title: string; detail?: string;
 /** 一個任務同時只有一張「需要幫忙」，再卡一次就更新同一張。 */
 export async function raiseHelp(q: Query, task: Row, help: { title: string; detail?: string; options?: string[]; data?: object }): Promise<Row> {
   const old = await openCard(q, `help:${task.id}`);
-  if (!old) return insertCard(q, { kind: 'help', key: `help:${task.id}`, task, member: task.member_id, ...help });
+  if (!old) return insertCard(q, { project: task.project_id, kind: 'help', key: `help:${task.id}`, task, member: task.member_id, ...help });
   return revise(q, old, help);
 }
 
@@ -87,7 +86,7 @@ export async function writeCard(q: Query, task: Row, text: CardText) {
   if (text.kind === 'help') {
     await raiseHelp(q, task, { title: text.title, detail: text.reason, options: text.options });
   } else if (text.kind === 'plan') {
-    await openPlan(q, task.member_id, task, text);
+    await openPlan(q, task.project_id, task.member_id, task, text);
   } else {
     // 對話關掉又重開，還是同一個工作目錄，就可以接著寫。
     const [card] = await q(
@@ -112,8 +111,8 @@ const listed = (items: Item[]) => {
 const same = (a: Item, b: Item) => a.key === b.key && a.hash === b.hash;
 
 /** 對照這個工作目錄目前的修改，貼出或更新卡片。回傳還不能併回主線的原因。 */
-export async function checkMajor(q: Query, device: Device, place: { workspace: string }, task: Row | null, items: Item[], plan: PlanEdit | null): Promise<string[]> {
-  if ((await teammates(q)).length < 2) return []; // 只有一個人就沒有人可以問
+export async function checkMajor(q: Query, project: number, device: Device, place: { workspace: string }, task: Row | null, items: Item[], plan: PlanEdit | null): Promise<string[]> {
+  if ((await participants(q, project)).length < 2) return []; // 只有一個人就沒有人可以問
   const spot = `${device.id}:${place.workspace}`;
   const gate: string[] = [];
 
@@ -129,11 +128,11 @@ export async function checkMajor(q: Query, device: Device, place: { workspace: s
     const old: Item[] = card?.data.items ?? [];
     if (!card || old.length !== waiting.length || !waiting.every((i) => old.some((o) => same(o, i)))) {
       const files = waiting.map((i) => i.file);
-      const claims = await q(CLAIM);
+      const claims = await q(claimsOf(project));
       const [{ member_id: author }] = await q(`select member_id from wall.devices where id = $1`, [device.id]);
       const affects = [...new Set(claims.filter((c) => files.includes(c.file) && !sameWorkspace(c, device.id, place.workspace)).map((c) => c.owner as number))].filter((m) => m !== author);
       const next = { title: listed(waiting), detail: '', options: ['同意', '不同意，請改回來'], data: { items: waiting, affects } };
-      card = card ? await revise(q, card, next) : await insertCard(q, { kind: 'choice', key: `choice:${spot}`, task, member: author, ...next });
+      card = card ? await revise(q, card, next) : await insertCard(q, { project, kind: 'choice', key: `choice:${spot}`, task, member: author, ...next });
       await notify(q, task.id, `choice:${card.id}:${card.version}`,
         `這次修改包含要先問過隊友的決定：${listed(waiting)}（#${card.id}）。你可以在自己的分支繼續做，但有人同意前不能併回主線，也不要自己 push 到主線。請執行一次，讓隊友看得懂：${command(card.id)}`);
     }
@@ -153,8 +152,8 @@ export async function checkMajor(q: Query, device: Device, place: { workspace: s
   if (plan) {
     const [last] = vote ? [vote] : await q(`select * from wall.cards where key = $1 and status in ('yes','no') and data->>'hash' = $2 order by id desc limit 1`, [key, plan.hash]);
     if (!last && task) {
-      vote = await insertCard(q, { kind: 'plan', key, task, member: task.member_id, title: '修改 PLAN.md', options: ['同意', '維持原樣'], data: plan, hours: DAY });
-      await notify(q, task.id, `plan:${vote.id}`, `改 PLAN.md 要全員投票，已貼出 #${vote.id}。通過前不能併回主線。請執行一次，說明要改什麼、為什麼：node .wall/run.mjs card ${vote.id} "一句話說明" --reason "原因"`);
+      vote = await insertCard(q, { project, kind: 'plan', key, task, member: task.member_id, title: '修改 PLAN.md', options: ['同意', '維持原樣'], data: plan, hours: DAY });
+      await notify(q, task.id, `plan:${vote.id}`, `改 PLAN.md 要全員投票，已貼出 #${vote.id}。通過前不能併回主線。請執行一次，說明要改什麼、為什麼：git wall card ${vote.id} "一句話說明" --reason "原因"`);
     }
     const now = vote ?? last;
     if (now?.status === 'open') gate.push(`等全員投票：${now.title}（#${now.id}）`);
@@ -163,19 +162,19 @@ export async function checkMajor(q: Query, device: Device, place: { workspace: s
   return gate;
 }
 
-async function openPlan(q: Query, member: number, task: Row | null, input: { title: string; reason: string; urgent: boolean }, cancels: number[] = []) {
+async function openPlan(q: Query, project: number, member: number, task: Row | null, input: { title: string; reason: string; urgent: boolean }, cancels: number[] = []) {
   if (!input.title) throw new UserError('請寫一句話說明要改什麼');
-  const key = `plan:${member}:${sha256(input.title).slice(0, 12)}`;
+  const key = `plan:${project}:${member}:${sha256(input.title).slice(0, 12)}`;
   return (await openCard(q, key)) ?? insertCard(q, {
-    kind: 'plan', key, task, member, title: input.title, detail: input.reason,
+    project, kind: 'plan', key, task, member, title: input.title, detail: input.reason,
     options: ['同意', '維持原樣'], data: { cancels, urgent: input.urgent }, hours: input.urgent ? URGENT : DAY,
   });
 }
 
-export async function createPlan(db: Db, me: Row, input: any) {
+export async function createPlan(db: Db, me: Row, project: number, input: any) {
   await db.tx(async (q) => {
     await lock(q);
-    await openPlan(q, me.id, null, cleanText({ ...input, kind: 'plan' }), ids(input?.cancels));
+    await openPlan(q, project, me.id, null, cleanText({ ...input, kind: 'plan' }), ids(input?.cancels));
     await settleCards(q);
   });
 }
@@ -210,7 +209,7 @@ export async function askSwap(db: Db, me: Row, blockId: number, input: any) {
     const spot = where(b);
     const [task] = await q(`select * from wall.tasks where id = $1`, [b.blocked_task]);
     await insertCard(q, {
-      kind: 'swap', key: `swap:${b.id}`, task, member: me.id, title: together ? `想請你把 ${spot} 一起改掉` : `想先改 ${spot}，請你先讓`,
+      project: task.project_id, kind: 'swap', key: `swap:${b.id}`, task, member: me.id, title: together ? `想請你把 ${spot} 一起改掉` : `想先改 ${spot}，請你先讓`,
       detail: note, options: ['同意', '不同意'], data: { block: b.id, mode: together ? 'together' : 'yield', affects: [b.owner] },
     });
     await settleCards(q); // 自己的另一台電腦擋到自己時，不用再問
@@ -228,7 +227,7 @@ async function swap(q: Query, card: Row, voter: string) {
     await notify(q, b.blocked_task, `swap:${card.id}`, `${voter} 會一起改 ${spot}，你不用再改這裡，做其他部分就好。`);
     return;
   }
-  const claims = (await q(`${CLAIM} and c.kind in ('hold','edit')`)).filter((c) => c.task_id === b.blocker_task && overlaps(asUnit(c), asUnit(b)));
+  const claims = (await q(`${claimsOf(card.project_id)} and c.kind in ('hold','edit')`)).filter((c) => c.task_id === b.blocker_task && overlaps(asUnit(c), asUnit(b)));
   await q(`update wall.claims set released_at = now(), release_reason = 'manual' where id in ${idList}`, [JSON.stringify(claims.map((c) => c.id))]);
   // 先替對方保留，免得讓出來之後又被原本的 AI 改走。
   await q(
@@ -245,11 +244,11 @@ type Vote = { member_id: number; name: string; choice: number; note: string };
 const votesOf = (q: Query, card: Row) =>
   q<Vote>(`select v.member_id, m.name, v.choice, v.note from wall.votes v join wall.members m on m.id = v.member_id and m.active where v.card_id = $1 and v.version = $2 order by v.created_at`, [card.id, card.version]);
 
-/** 誰可以決定這張卡片。plan 是全員，其他不含提出的人。 */
+/** 誰可以決定這張卡片。plan 是接上這個專案的全員，其他不含提出的人。 */
 function votersOf(card: Row, members: Row[]): { ids: number[]; all: boolean } {
   const active = members.map((m) => m.id as number);
   if (card.kind === 'help') return { ids: [], all: false };
-  if (card.kind === 'plan') return { ids: active, all: true };
+  if (card.kind === 'plan') return { ids: [...new Set([...active, card.member_id as number])], all: true };
   const affected = ((card.data.affects ?? []) as number[]).filter((id) => active.includes(id));
   if (affected.length || card.kind === 'swap') return { ids: affected, all: true };
   return { ids: active.filter((id) => id !== card.member_id), all: false };
@@ -272,7 +271,7 @@ export async function settleCards(q: Query) {
      join wall.members m on m.id = c.member_id left join wall.tasks t on t.id = c.task_id where c.status = 'open' order by c.id`,
   );
   if (!open.length) return;
-  const members = await teammates(q);
+  const teams = new Map<number, Row[]>();
   for (const card of open) {
     const close = (why: string) => q(`update wall.cards set status = 'closed', result = $2, decided_at = now() where id = $1`, [card.id, why]);
     if (!card.active) { await close('提出的人已經離開'); continue; }
@@ -285,8 +284,9 @@ export async function settleCards(q: Query) {
       if (!b || b.resolved_at) { await close('已經不用等了'); continue; }
       if (b.owner === card.member_id) { await decide(q, card, 'yes', []); continue; }
     }
+    if (!teams.has(card.project_id)) teams.set(card.project_id, await participants(q, card.project_id));
     const votes = await votesOf(q, card);
-    const result = outcome(card, votes, members, card.expired);
+    const result = outcome(card, votes, teams.get(card.project_id)!, card.expired);
     if (result) await decide(q, card, result, votes);
   }
 }
@@ -327,8 +327,8 @@ async function decide(q: Query, card: Row, status: 'yes' | 'no', votes: Vote[]) 
   const lines = (card.data.lines as string[] | undefined)?.slice(0, 30).join(' / ');
   const what = `計劃改了（#${card.id}，全員投票通過）：${card.title}。${card.detail ? `原因：${card.detail}。` : ''}${lines ? `PLAN.md 的改動：${lines}。` : ''}${said}`;
   const active = await q(`select id, title from wall.tasks 
-    where status in ('session','doing') and (turn <> 'ended' and last_active_at > now() - interval '1 day'
-      or exists (select 1 from wall.claims c where c.task_id = wall.tasks.id and c.released_at is null))`);
+    where project_id = $1 and status in ('session','doing') and (turn <> 'ended' and last_active_at > now() - interval '1 day'
+      or exists (select 1 from wall.claims c where c.task_id = wall.tasks.id and c.released_at is null))`, [card.project_id]);
   for (const t of active) {
     const mine = cancels.includes(t.id) ? `你正在做的「${t.title ?? '這個任務'}」已經取消：停下來告訴使用者，不要再改，也不要併回主線。` : '改檔前先比對：如果使用者這次要你做的事跟新計劃不一樣，先停下來告訴使用者哪裡不一樣，等使用者回覆，不要直接做。沒有不一樣就繼續。';
     await notify(q, t.id, `newplan:${card.id}`, `${what}${mine}`, true);
@@ -351,7 +351,7 @@ export const vote = (db: Db, me: Row, id: number, input: any) =>
   act(db, id, async (q, card) => {
     if (input?.version !== card.version) throw new UserError('內容剛剛改過，請看過新的內容再投一次', 409);
     if (!Number.isInteger(input?.choice) || !card.options[input.choice]) throw new UserError('沒有這個選項');
-    if (!votersOf(card, await teammates(q)).ids.includes(me.id)) throw new UserError('這件事由其他人決定', 403);
+    if (!votersOf(card, await participants(q, card.project_id)).ids.includes(me.id)) throw new UserError('這件事由其他人決定', 403);
     await putVote(q, card, me.id, input.choice, str(input.note, 300));
   });
 
@@ -380,10 +380,11 @@ export const resolveCard = (db: Db, me: Row, id: number, input: any) =>
 const VERDICT: Record<string, [string, string]> = { choice: ['同意', '不同意'], plan: ['改計劃', '維持原樣'] };
 
 /** 還沒寫進 PLAN.md 的決定，交給這台電腦寫。兩分鐘沒回報就換別台。 */
-export async function takeRecords(q: Query, device: Device, workspace: string): Promise<{ id: number; text: string }[]> {
+export async function takeRecords(q: Query, project: number): Promise<{ id: number; text: string }[]> {
   const rows = await q(
     `select c.*, m.name as who, to_char(c.decided_at at time zone 'Asia/Taipei', 'YYYY-MM-DD') as day from wall.cards c join wall.members m on m.id = c.member_id
-     where c.status in ('yes','no') and c.kind in ('plan','choice') and c.recorded_at is null and c.record_after < now() order by c.id limit 20`,
+     where c.status in ('yes','no') and c.kind in ('plan','choice') and c.recorded_at is null and c.record_after < now() and c.project_id = $1 order by c.id limit 20`,
+    [project],
   );
   const out: { id: number; text: string }[] = [];
   for (const c of rows) {
@@ -439,13 +440,15 @@ export type Card = {
 
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 
-export async function readCards(q: Query, me: Row): Promise<Card[]> {
+export async function readCards(q: Query, me: Row, project: number): Promise<Card[]> {
   const rows = await q(
     `select c.*, m.name as who, h.name as helper, t.tool from wall.cards c join wall.members m on m.id = c.member_id
      left join wall.members h on h.id = c.helper_id left join wall.tasks t on t.id = c.task_id
-     where c.status = 'open' or (c.status in ('yes','no') and c.decided_at > now() - interval '7 days') order by c.status = 'open' desc, coalesce(c.decided_at, c.created_at) desc limit 60`,
+     where c.project_id = $1 and (c.status = 'open' or (c.status in ('yes','no') and c.decided_at > now() - interval '7 days'))
+     order by c.status = 'open' desc, coalesce(c.decided_at, c.created_at) desc limit 60`,
+    [project],
   );
-  const members = await teammates(q);
+  const members = await participants(q, project);
   const ballots = rows.length
     ? await q(`select v.*, m.name from wall.votes v join wall.members m on m.id = v.member_id and m.active where v.card_id in ${idList} order by v.created_at`, [JSON.stringify(rows.map((c) => c.id))])
     : [];
@@ -465,7 +468,7 @@ export async function readCards(q: Query, me: Row): Promise<Card[]> {
       id: c.id, kind: c.kind, status: c.status, title: c.title, detail: c.detail, options: c.options,
       lines: (c.data.lines ?? (c.data.items as Item[] | undefined)?.map((i) => i.text) ?? []) as string[],
       memberId: c.member_id, who: c.who, tool: c.tool ? TOOL_NAMES[c.tool] ?? c.tool : null,
-      voters: members.filter((m) => voters.ids.includes(m.id)).map((m) => m.name), everyone: voters.all,
+      voters: voters.ids.map((id) => members.find((m) => m.id === id)?.name ?? c.who), everyone: voters.all,
       votes: votes.map((v) => ({ who: v.name, choice: v.choice, note: v.note })),
       myChoice: votes.find((v) => v.member_id === me.id)?.choice ?? null,
       canVote: c.status === 'open' && voters.ids.includes(me.id),
@@ -481,9 +484,9 @@ export async function readCards(q: Query, me: Row): Promise<Card[]> {
 }
 
 /** 給 AI 看的摘要：等這個人決定的事，和最近的決定。 */
-export async function cardLines(q: Query, memberId: number): Promise<string[]> {
-  const members = await teammates(q);
-  const open = await q(`select c.*, m.name as who from wall.cards c join wall.members m on m.id = c.member_id where c.status = 'open' order by c.id`);
+export async function cardLines(q: Query, memberId: number, project: number): Promise<string[]> {
+  const members = await participants(q, project);
+  const open = await q(`select c.*, m.name as who from wall.cards c join wall.members m on m.id = c.member_id where c.status = 'open' and c.project_id = $1 order by c.id`, [project]);
   const lines: string[] = [];
   const asked: string[] = [];
   for (const c of open) {
@@ -491,7 +494,7 @@ export async function cardLines(q: Query, memberId: number): Promise<string[]> {
     else if (votersOf(c, members).ids.includes(memberId) && !(await votesOf(q, c)).some((v) => v.member_id === memberId)) asked.push(`${c.title}（#${c.id}，${c.who} 提出）`);
   }
   if (asked.length) lines.push(`- 等你的使用者到協作牆決定：${asked.join('、')}`);
-  const done = await q(`select id, title, detail from wall.cards where kind = 'plan' and status = 'yes' and decided_at > now() - interval '14 days' order by decided_at desc limit 5`);
+  const done = await q(`select id, title, detail from wall.cards where kind = 'plan' and status = 'yes' and project_id = $1 and decided_at > now() - interval '14 days' order by decided_at desc limit 5`, [project]);
   if (done.length) lines.push(`- 最近通過的計劃：${done.map((c) => `${c.title}${c.detail ? `（${c.detail}）` : ''}`).join('、')}`);
   return lines;
 }

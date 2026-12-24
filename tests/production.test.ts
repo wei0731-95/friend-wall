@@ -10,7 +10,7 @@ const listen = (s: http.Server | net.Server) => new Promise<number>((done) => s.
 let login = 'Amy', refuse = '';
 const github = http.createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
-  res.end(JSON.stringify(req.url === '/user' ? { login } : refuse ? { error: refuse } : { access_token: 't' }));
+  res.end(JSON.stringify(req.url === '/user' ? { login, id: 77 } : refuse ? { error: refuse } : { access_token: 't' }));
 });
 let pg: PGlite, socket: PGLiteSocketServer, api: typeof import('../web/lib/api.ts');
 
@@ -43,12 +43,19 @@ async function call(method: string, url: string, opts: { cookie?: string; body?:
   const text = await res.text();
   return { status: res.status, to: res.headers.get('location'), cookies: res.headers.getSetCookie(), data: text ? JSON.parse(text) : null };
 }
-async function signIn() {
-  const first = await call('GET', '/api/auth/login');
+async function signIn(next = '') {
+  const first = await call('GET', `/api/auth/login${next && `?next=${encodeURIComponent(next)}`}`);
   const url = new URL(first.to!);
   const jar = first.cookies[0].split(';')[0];
   const back = await call('GET', `/api/auth/callback?code=x&state=${url.searchParams.get('state')}`, { cookie: jar });
   return { url, jar, back, session: back.cookies.find((c) => c.startsWith('wall_session=')) };
+}
+
+/** 在瀏覽器同意一台新電腦，拿到它的金鑰 */
+async function connect(cookie: string): Promise<string> {
+  const { code, secret } = (await call('POST', '/api/cli/connect', { body: { device: 'pc', repo: 'a/b' } })).data;
+  await call('POST', '/api/connect', { cookie, body: { code, allow: true } });
+  return (await call('POST', '/api/cli/connect/poll', { body: { secret } })).data.token;
 }
 
 test('GitHub 登入：不要求權限，名單上的人才進得來', async () => {
@@ -63,6 +70,29 @@ test('GitHub 登入：不要求權限，名單上的人才進得來', async () =
   assert.equal(other.back.to, 'https://wall.test/?error=not_member');
   assert.equal(other.session, undefined);
   login = 'Amy';
+});
+
+test('登入後回到連接的頁面，但不會被帶去別的網站', async () => {
+  assert.equal((await signIn('/connect?code=ABCD-EFGH')).back.to, 'https://wall.test/connect?code=ABCD-EFGH');
+  for (const bad of ['https://evil.example', '//evil.example', '/connect?code=x&to=//evil.example', '/api/auth/logout']) assert.equal((await signIn(bad)).back.to, 'https://wall.test/');
+});
+
+test('邀請連結：陌生人用 GitHub 登入後加入，只能用一次', async () => {
+  const cookie = (await signIn()).session!.split(';')[0];
+  const { url } = (await call('POST', '/api/invites', { cookie })).data;
+  assert.match(url, /^https:\/\/wall\.test\/invite\?code=[A-Z2-9-]{24}$/);
+  const link = url.replace('https://wall.test', '');
+  login = 'Dana';
+  assert.equal((await signIn('/invite?code=WRONG')).back.to, 'https://wall.test/?error=invite');
+  const dana = await signIn(link);
+  assert.equal(dana.back.to, 'https://wall.test/');
+  assert.ok(dana.session);
+  login = 'eve';
+  assert.equal((await signIn(link)).back.to, 'https://wall.test/?error=invite');
+  login = 'Amy';
+  const { members } = (await call('GET', '/api/state', { cookie })).data;
+  assert.deepEqual(members.map((m: any) => m.name), ['amy', 'Dana']);
+  await call('DELETE', `/api/members/${members[1].id}`, { cookie });
 });
 
 test('GitHub 登入失敗時分得出是金鑰填錯還是暫時失敗', async () => {
@@ -81,12 +111,8 @@ test('正式環境不能用本機登入', async () => {
 
 test('透過 postgres 連線登記、擋下、釋出、讀儀表', async () => {
   const cookie = (await signIn()).session!.split(';')[0];
-  const connect = async () => {
-    const { code, server } = (await call('POST', '/api/invites', { cookie })).data;
-    assert.equal(server, 'https://wall.test');
-    return (await call('POST', '/api/cli/join', { body: { code, device: 'pc', repo: 'a/b' } })).data.token as string;
-  };
-  const [one, two] = [await connect(), await connect()];
+  const [one, two] = [await connect(cookie), await connect(cookie)];
+  assert.equal((await call('POST', '/api/cli/me', { token: one, body: {} })).data.email, '77+amy@users.noreply.github.com');
   const sync = (token: string, session: string, extra: object) =>
     call('POST', '/api/cli/sync', { token, body: { event: 'tool', session, tool: 'codex', workspace: session, branch: 'main', repo: 'a/b', ...extra } });
   const unit = { file: 'a.js', unit: 'S:login' };
@@ -106,12 +132,32 @@ test('透過 postgres 連線登記、擋下、釋出、讀儀表', async () => {
   assert.equal((await sync(two, 's2', { check: [unit] })).data.decision, 'allow');
 });
 
+test('同一面牆的兩個專案互不影響', async () => {
+  const cookie = (await signIn()).session!.split(';')[0];
+  const token = await connect(cookie);
+  const at = (repo: string, workspace: string, extra: object) =>
+    call('POST', '/api/cli/sync', { token, body: { event: 'tool', session: 'same', tool: 'claude', workspace, branch: 'main', repo, ...extra } });
+  const unit = { file: 'x.js', unit: 'S:go' };
+  await at('team/one', 'w1', { scan: { main: 'm1', units: [{ ...unit, hash: 'h' }] } });
+  assert.equal((await at('team/two', 'w2', { check: [unit] })).data.decision, 'allow'); // 檔名一樣，但不是同一個專案
+  assert.equal((await at('Team/One', 'w3', { check: [unit] })).data.decision, 'deny'); // 大小寫不同還是同一個
+  const all = (await call('GET', '/api/state', { cookie })).data.projects;
+  assert.deepEqual(all.map((p: any) => [p.repo, p.mine]), [['a/b', true], ['team/one', true], ['team/two', true]]);
+  const read = async (repo: string) => (await call('GET', `/api/state?project=${all.find((p: any) => p.repo === repo).id}`, { cookie })).data;
+  assert.deepEqual([(await read('team/one')).avoided.total, (await read('team/two')).avoided.total], [1, 0]);
+  await call('POST', `/api/tasks?project=${all[2].id}`, { cookie, body: { title: '只在第二個專案' } });
+  assert.deepEqual([(await read('team/one')).board.length, (await read('team/two')).board.length], [1, 2]);
+  const { data } = await call('DELETE', `/api/projects/${all[2].id}`, { cookie });
+  assert.equal(data.projects.length, 2);
+  await at('team/two', 'w2', {}); // 又有人開始做，就會回來
+  assert.equal((await call('GET', '/api/state', { cookie })).data.projects.length, 3);
+});
+
 test('同時湧入很多請求也只有一個人登記成功', async () => {
   const cookie = (await signIn()).session!.split(';')[0];
-  const { code } = (await call('POST', '/api/invites', { cookie })).data;
-  const token = (await call('POST', '/api/cli/join', { body: { code, device: 'pc', repo: 'a/b' } })).data.token;
+  const token = await connect(cookie);
   const results = await Promise.all(Array.from({ length: 8 }, (_, i) =>
-    call('POST', '/api/cli/sync', { token, body: { event: 'tool', session: `r${i}`, tool: 'claude', workspace: `r${i}`, branch: 'main', check: [{ file: 'race.js', unit: '*' }] } })));
+    call('POST', '/api/cli/sync', { token, body: { event: 'tool', session: `r${i}`, tool: 'claude', workspace: `r${i}`, branch: 'main', repo: 'a/b', check: [{ file: 'race.js', unit: '*' }] } })));
   assert.equal(results.filter((r) => r.data.decision === 'allow').length, 1);
 });
 

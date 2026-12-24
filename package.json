@@ -3,19 +3,18 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "web",
-    "cli"
+    "web"
   ],
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
-    "dev": "npm run build:cli && npm run dev -w web",
-    "build:cli": "npm run build -w cli",
-    "build": "npm run build:cli && npm run build -w web",
+    "dev": "npm run dev -w web",
+    "build": "npm run build -w web",
     "start": "npm run start -w web",
-    "typecheck": "tsc -p web/tsconfig.json --noEmit && tsc -p cli/tsconfig.json --noEmit",
-    "test": "npm run build:cli && node --test --test-concurrency=6 --test-timeout=60000 \"cli/test/*.test.ts\" \"tests/*.test.ts\""
+    "build:cli": "cargo build --manifest-path cli/Cargo.toml",
+    "typecheck": "tsc -p web/tsconfig.json --noEmit",
+    "test": "cargo test --manifest-path cli/Cargo.toml && npm run build:cli && node --test --test-concurrency=6 --test-timeout=60000 \"tests/*.test.ts\""
   },
   "devDependencies": {
     "@electric-sql/pglite-socket": "^0.3.5",

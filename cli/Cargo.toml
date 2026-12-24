@@ -1,0 +1,39 @@
+[package]
+name = "wall"
+version = "0.2.0"
+edition = "2024"
+description = "協作牆：電腦上的小程式"
+publish = false
+
+[dependencies]
+dunce = "1.0.5"
+flate2 = "1.1"
+gethostname = "1.1"
+getrandom = "0.4"
+indexmap = "2.15"
+regex = "1.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+similar = "3.3"
+tree-sitter = "0.27"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+ureq = { version = "3.6", features = ["json"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+sha2 = "0.11"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

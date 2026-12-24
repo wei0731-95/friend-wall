@@ -46,7 +46,7 @@ test('只有套件鎖定檔衝突時自動處理，不用麻煩人', async () =>
   await amy.say('merge');
   await amy.stop();
   await until('amy 先併回鎖定檔', () => main(amy, 'extra.txt'));
-  const res = await ben.wall('merge');
+  const res = await ben.wall('merge', '--now');
   assert.equal(res.code, 0, res.err);
   assert.match(main(ben, 'src/style.css'), /i \{\}/);
   assert.match(main(ben, 'src/auth.js'), /\/\/ amy/);
@@ -55,6 +55,6 @@ test('只有套件鎖定檔衝突時自動處理，不用麻煩人', async () =>
 test('可能有密碼的檔案不會自動加進去', async () => {
   await ben.prompt();
   ben.write('.env', 'SECRET=1\n');
-  assert.match((await ben.wall('merge')).err, /\.env 可能有密碼或金鑰/);
+  assert.match((await ben.wall('merge', '--now')).err, /\.env 可能有密碼或金鑰/);
   assert.equal(ben.git('status', '--porcelain'), '?? .env');
 });

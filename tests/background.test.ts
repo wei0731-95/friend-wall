@@ -26,10 +26,9 @@ test('背景程式不會讓呼叫它的程式卡住不結束', async () => {
   // 像 codex exec 一樣，中間那層會把自己的輸出也傳給子程式。Windows 上 Node 不會這樣，所以用 cmd。
   const env = { ...ben.env, WALL_NO_WATCH: '', WALL_WATCH_SECONDS: '1' };
   ben.write('.wall/local/in.json', JSON.stringify({ session_id: 'bg', cwd: ben.dir, hook_event_name: 'UserPromptSubmit' }));
-  const line = 'node .wall/run.mjs hook codex < .wall/local/in.json > .wall/local/out.txt';
-  const [shell, args] = process.platform === 'win32' ? ['cmd', ['/d', '/c', line.replaceAll('/local/', '\\local\\')]] : ['sh', ['-c', line]];
+  const line = `${ben.line} < .wall/local/in.json > .wall/local/out.txt`;
   const start = Date.now();
-  const done = run(ben.dir, shell as string, args as string[], env);
+  const done = run(ben.dir, process.platform === 'win32' ? line.replaceAll('/local/', '\\local\\') : line, null, env);
   const late = new Promise((r) => setTimeout(r, 10_000, 'late'));
   assert.notEqual(await Promise.race([done, late]), 'late', '輸出一直沒有關閉');
   assert.ok(Date.now() - start < 10_000);

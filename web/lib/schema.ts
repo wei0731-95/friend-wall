@@ -137,4 +137,40 @@ export const SCHEMA = [
     updated_at timestamptz not null default now(),
     primary key (device_id, workspace)
   )`,
+
+  // 一面牆可以有很多專案。成員共用，任務、卡片、登記都屬於其中一個專案。
+  `create table if not exists wall.projects (
+    id serial primary key,
+    repo text not null,
+    main_sha text,
+    created_at timestamptz not null default now(),
+    hidden_at timestamptz
+  )`,
+  `create unique index if not exists projects_repo on wall.projects (lower(repo))`,
+  `create table if not exists wall.device_projects (
+    device_id int not null references wall.devices(id),
+    project_id int not null references wall.projects(id),
+    last_seen_at timestamptz not null default now(),
+    primary key (device_id, project_id)
+  )`,
+  `alter table wall.tasks add column if not exists project_id int references wall.projects(id)`,
+  `alter table wall.cards add column if not exists project_id int references wall.projects(id)`,
+  `alter table wall.places add column if not exists project_id int references wall.projects(id)`,
+  `create index if not exists tasks_project on wall.tasks (project_id)`,
+  // 以前一面牆只有一個專案，把當時的資料歸到那個專案。
+  `insert into wall.projects (repo, main_sha) select value, (select value from wall.meta where key = 'main') from wall.meta where key = 'repo' on conflict do nothing`,
+  `delete from wall.meta where key in ('repo','main')`,
+  ...['tasks', 'cards', 'places'].map((t) => `update wall.${t} set project_id = (select min(id) from wall.projects) where project_id is null and exists (select 1 from wall.projects)`),
+  `insert into wall.device_projects (device_id, project_id) select distinct device_id, project_id from wall.tasks where device_id is not null and project_id is not null on conflict do nothing`,
+
+  // 等使用者在瀏覽器按「連接」的電腦
+  `create table if not exists wall.connects (
+    code text primary key,
+    secret_hash text not null unique,
+    device text not null,
+    repo text not null,
+    member_id int references wall.members(id),
+    expires_at timestamptz not null
+  )`,
+  `alter table wall.members add column if not exists github_id bigint`,
 ];
