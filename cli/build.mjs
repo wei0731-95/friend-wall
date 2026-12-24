@@ -11,7 +11,7 @@ writeFileSync('dist/bin.mjs', `#!/usr/bin/env node\nimport { main } from './wall
 
 const wasm = path.dirname(createRequire(import.meta.url).resolve('@vscode/tree-sitter-wasm'));
 copyFileSync(path.join(wasm, 'tree-sitter.js'), 'dist/tree-sitter.cjs');
-for (const name of ['tree-sitter', 'tree-sitter-javascript', 'tree-sitter-typescript', 'tree-sitter-tsx', 'tree-sitter-python']) {
+for (const name of ['tree-sitter', 'tree-sitter-javascript', 'tree-sitter-typescript', 'tree-sitter-tsx', 'tree-sitter-python', 'tree-sitter-rust']) {
   copyFileSync(path.join(wasm, `${name}.wasm`), `dist/${name}.wasm`);
 }
 

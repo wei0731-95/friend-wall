@@ -28,8 +28,8 @@ export async function post<T>(server: string, route: string, body: unknown, toke
 }
 
 // 這些檔案由工具產生，衝突時重新產生就好；.wall 是協作牆自己的設定。
-const GENERATED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|\.DS_Store|Thumbs\.db|[^/]+\.pyc)$/;
-const FOLDERS = /^\.wall\/|(^|\/)(node_modules|__pycache__|\.next|\.venv|venv|\.pytest_cache)\//;
+const GENERATED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|\.DS_Store|Thumbs\.db|[^/]+\.pyc)$/;
+const FOLDERS = /^\.wall\/|(^|\/)(node_modules|__pycache__|\.next|\.venv|venv|\.pytest_cache|target\/(debug|release|doc|tmp))\//;
 export const tracked = (file: string) => !GENERATED.test(file) && !FOLDERS.test(file);
 
 export function readWork(root: string, file: string): string | null | undefined {

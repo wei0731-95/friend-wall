@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { changedUnits, isOnMain, pendingUnits, plannedUnits } from '../src/diff.ts';
 import { applyPatch } from '../src/edits.ts';
+import { unitLabel } from '../../web/lib/units.ts';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -134,4 +135,81 @@ test('Codex 的 patch：修改、新增、刪除、改名', () => {
   assert.equal(by['new/c.txt'], 'hello\n');
   assert.equal(by['b.txt'], null);
   assert.equal(by['d.txt'], 'one\nthree\n');
+});
+
+const rs = `use std::fmt;
+mod store;
+
+#[derive(Debug, Clone)]
+pub struct Auth<T> {
+    user: T,
+}
+
+const LIMIT: u32 = 3;
+
+impl<T> Auth<T> {
+    const RETRY: u8 = 1;
+
+    /// 檢查權杖
+    pub fn check(&self, token: &str) -> bool {
+        token == "a"
+    }
+
+    #[inline]
+    fn reset(&mut self) {}
+}
+
+impl<T> fmt::Display for Auth<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "auth")
+    }
+}
+
+pub trait Store {
+    fn load(&self) -> u8;
+    fn save(&self) { println!("save"); }
+}
+
+macro_rules! twice { ($e:expr) => { $e; $e }; }
+
+pub async fn login(user: &str) -> bool {
+    user == "amy"
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() { assert!(true); }
+}
+`;
+
+test('Rust：函式、impl、trait、struct、巨集和模組裡的測試', async () => {
+  const change = async (from: string, to: string) => {
+    assert.ok(rs.includes(from), from);
+    return names(await changedUnits('a.rs', rs, rs.replace(from, to)));
+  };
+  assert.deepEqual(await change('user == "amy"', 'user == "ben"'), ['S:login']);
+  assert.deepEqual(await change('token == "a"', 'token != "a"'), ['S:Auth.check']);
+  assert.deepEqual(await change('#[inline]', '#[inline(always)]'), ['S:Auth.reset']);
+  assert.deepEqual(await change('"auth"', '"Auth"'), ['S:<Auth as fmt::Display>.fmt']);
+  assert.deepEqual(await change('RETRY: u8 = 1', 'RETRY: u8 = 2'), ['C:impl Auth']);
+  assert.deepEqual(await change('user: T,', 'user: T,\n    age: u8,'), ['V:Auth']);
+  assert.deepEqual(await change('Debug, Clone', 'Debug'), ['V:Auth']);
+  assert.deepEqual(await change('LIMIT: u32 = 3', 'LIMIT: u32 = 4'), ['V:LIMIT']);
+  assert.deepEqual(await change('-> u8;', '-> u16;'), ['S:Store.load']);
+  assert.deepEqual(await change('"save"', '"saved"'), ['S:Store.save']);
+  assert.deepEqual(await change('$e; $e', '$e; $e; $e'), ['S:twice!']);
+  assert.deepEqual(await change('assert!(true)', 'assert!(1 == 1)'), ['S:tests.works']);
+  assert.deepEqual(await change('    #[inline]', '    fn extra(&self) {}\n\n    #[inline]'), ['S:Auth.extra']);
+  assert.deepEqual(await change('use std::fmt;', 'use std::fmt;\nuse std::io;\nmod other;'), []);
+  assert.deepEqual(['C:impl Auth', 'S:<Auth as fmt::Display>.fmt', 'S:twice!'].map((unit) => unitLabel({ unit })), ['impl Auth', '<Auth as fmt::Display>.fmt()', 'twice!()']);
+});
+
+test('Rust：兩個人改同一個 impl 的不同方法，併回主線後認得出來', async () => {
+  const mine = rs.replace('token == "a"', 'token == "b"');
+  const main = rs.replace('fn reset(&mut self) {}', 'fn reset(&mut self) { self.clear() }');
+  assert.deepEqual(names(await pendingUnits('a.rs', rs, mine, main)), ['S:Auth.check']);
+  const [claim] = await changedUnits('a.rs', rs, mine);
+  assert.equal(await isOnMain('a.rs', main, claim as any), false);
+  assert.equal(await isOnMain('a.rs', main.replace('token == "a"', 'token == "b"'), claim as any), true);
 });

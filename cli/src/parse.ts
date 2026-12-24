@@ -25,7 +25,7 @@ export type Outline = {
 
 const GRAMMARS: Record<string, string> = {
   js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
-  ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'tsx', py: 'python', pyi: 'python',
+  ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'tsx', py: 'python', pyi: 'python', rs: 'rust',
 };
 
 let ready: Promise<any> | undefined;
@@ -58,7 +58,7 @@ export async function outline(file: string, text: string): Promise<Outline> {
     const tree = (await parserFor(grammar)).parse(text);
     const found: Sym[] = [];
     const imports: Node[] = [];
-    (grammar === 'python' ? walkPython : walkScript)(tree.rootNode, '', found, imports);
+    ({ python: walkPython, rust: walkRust }[grammar] ?? walkScript)(tree.rootNode, '', found, imports);
     for (const s of found) {
       symbols.set(s.unit, symbols.has(s.unit) ? `${symbols.get(s.unit)}\n${s.text}` : s.text);
       for (let n = s.start; n <= s.end; n++) covered.add(n);
@@ -152,6 +152,47 @@ function walkPython(parent: Node, prefix: string, out: Sym[], imports: Node[]) {
     else if (node.type === 'expression_statement' && node.namedChildren[0]?.type === 'assignment') {
       const left = node.namedChildren[0].childForFieldName('left')?.text ?? '';
       if (left && left.length <= 80) out.push(sym(`V:${left}`, node));
+    }
+  }
+}
+
+const RUST_TYPES = new Set(['struct_item', 'enum_item', 'union_item', 'const_item', 'static_item', 'type_item']);
+const bare = (type: string | undefined) => (type ?? '').replace(/<[^]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+
+function walkRust(parent: Node, prefix: string, out: Sym[], imports: Node[]) {
+  let attributes: Node[] = [];
+  for (const node of parent.namedChildren) {
+    // #[test]、#[derive] 寫在前一行，算在它修飾的東西上。
+    if (node.type === 'attribute_item') {
+      attributes.push(node);
+      continue;
+    }
+    if (node.type.endsWith('_comment')) continue;
+    const lead = attributes;
+    attributes = [];
+    const add = (unit: string, text = node.text) => {
+      const s = sym(unit, node, [...lead.map((a) => a.text), text].join('\n'));
+      out.push({ ...s, start: lead[0] ? lead[0].startPosition.row + 1 : s.start });
+    };
+    const name = node.childForFieldName('name')?.text;
+    const body = node.childForFieldName('body');
+    if (node.type === 'use_declaration' || node.type === 'extern_crate_declaration' || (node.type === 'mod_item' && !body)) imports.push(...lead, node);
+    else if (node.type === 'function_item' || node.type === 'function_signature_item') add(`S:${prefix}${name}`);
+    else if (node.type === 'macro_definition') add(`S:${prefix}${name}!`);
+    else if (RUST_TYPES.has(node.type)) add(`V:${prefix}${name}`);
+    else if (node.type === 'mod_item' && body) walkRust(body, `${prefix}${name}.`, out, imports);
+    else if (node.type === 'foreign_mod_item' && body) walkRust(body, prefix, out, imports);
+    else if ((node.type === 'impl_item' || node.type === 'trait_item') && body) {
+      const type = bare(node.childForFieldName('type')?.text);
+      const trait = bare(node.childForFieldName('trait')?.text);
+      const owner = node.type === 'trait_item' ? `${prefix}${name}` : trait ? `${prefix}<${type} as ${trait}>` : `${prefix}${type}`;
+      const inside: Sym[] = [];
+      walkRust(body, `${owner}.`, inside, []);
+      const methods = inside.filter((m) => m.unit.startsWith('S:'));
+      out.push(...methods);
+      const first = node.startPosition.row + 1;
+      const own = node.text.split('\n').filter((_, i) => !methods.some((m) => m.start <= first + i && first + i <= m.end)).join('\n');
+      add(`C:${node.type === 'trait_item' ? 'trait' : 'impl'} ${owner}`, own.replace(/\n\s*\n+/g, '\n'));
     }
   }
 }
