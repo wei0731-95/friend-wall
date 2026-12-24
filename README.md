@@ -20,7 +20,7 @@ npm run dev
 大約要準備三個免費帳號：GitHub、Supabase、Vercel。先把這個資料夾推到你的 GitHub（私人 repo 就好）。
 
 **1. Supabase（資料庫）**
-建立專案，地區選離你們近的（例如 Tokyo）。按 Connect，複製 **Transaction pooler** 的連線字串（連接埠 6543），把 `[YOUR-PASSWORD]` 換成資料庫密碼。資料表會自動建立。
+建立專案，地區選離你們近的（例如 Tokyo）。按 Connect，複製 **Transaction pooler** 的連線字串（連接埠 6543），把 `[YOUR-DATABASE-PASSWORD]` 換成資料庫密碼。連線一律加密。資料表會自動建立。
 
 **2. Vercel（網頁）**
 匯入 repo，**Root Directory 選 `web`**。先部署一次，記下網址。

@@ -21,8 +21,10 @@ export async function openDb(opts: { url?: string; dir?: string } = {}): Promise
 
 async function openPostgres(url: string): Promise<Db> {
   const { default: postgres } = await import('postgres');
+  // Supabase 給的連線字串沒有 sslmode，這個套件預設就不加密，所以沒寫時一律要求加密。
+  const ssl = /[?&]sslmode=/.test(url) ? {} : { ssl: 'require' as const };
   // Supabase 的 transaction pooler 不支援 prepared statements。
-  const sql = postgres(url, { prepare: false, max: 3, idle_timeout: 20, connect_timeout: 10, onnotice: () => {} });
+  const sql = postgres(url, { prepare: false, max: 3, idle_timeout: 20, connect_timeout: 10, onnotice: () => {}, ...ssl });
   return {
     tx: (fn) =>
       sql.begin((t) =>
