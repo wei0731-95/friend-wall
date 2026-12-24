@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findChecks } from './checks.ts';
 import { findRepo, git, mainRef, type Repo } from './git.ts';
-import { START_COMMAND } from './hook.ts';
 import { configFile, home, readConfig, readLogin, saveLogin, workspaceState, writeJson, type Config } from './state.ts';
 import { post, sync } from './sync.ts';
 import { watchPid } from './watch.ts';
@@ -32,20 +32,27 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const args = process.argv.slice(1);
 if (args[0]?.endsWith('run.mjs')) args.shift();
 
-if (args[0] === 'start') {
+if (['start', 'help', 'card', 'plan', 'merge'].includes(args[0])) {
   // 由 AI 執行。AI 的沙盒可能不能連網路、也讀不到家目錄，所以只寫進專案裡的暫存檔，由緊接著的 hook 送出。
-  const task = { title: '', files: [], todo: undefined };
+  const action = { do: args[0], title: '', files: [], options: [], reason: '', urgent: false };
   for (let i = 1; i < args.length; i++) {
-    if (args[i] === '--files') task.files.push(...(args[++i] ?? '').split(',').map((f) => f.trim()).filter(Boolean));
-    else if (args[i] === '--todo') task.todo = Number(args[++i]?.replace('#', '')) || undefined;
-    else task.title = (task.title + ' ' + args[i]).trim();
+    if (args[i] === '--files') action.files.push(...(args[++i] ?? '').split(',').map((f) => f.trim()).filter(Boolean));
+    else if (args[i] === '--option') action.options.push(args[++i] ?? '');
+    else if (args[i] === '--reason') action.reason = args[++i] ?? '';
+    else if (args[i] === '--urgent') action.urgent = true;
+    else if (args[i] === '--todo') action.todo = Number(args[++i]?.replace('#', '')) || undefined;
+    else if (args[0] === 'card' && !action.id && /^#?\\d+$/.test(args[i])) action.id = Number(args[i].replace('#', ''));
+    else action.title = (action.title + ' ' + args[i]).trim();
   }
-  if (task.title || task.todo) {
+  if (action.title || action.todo || action.do === 'merge') {
     const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'local');
+    const file = path.join(dir, 'outbox.json');
+    let list = [];
+    try { list = JSON.parse(readFileSync(file, 'utf8')); } catch {}
     mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, 'outbox.json'), JSON.stringify(task));
-    console.log('已登記任務：' + (task.title || '#' + task.todo));
-  } else console.log('用法：node .wall/run.mjs start "任務名稱" --files 檔案1,檔案2');
+    writeFileSync(file, JSON.stringify([...list, action]));
+    console.log({ start: '已登記任務：', help: '已請隊友幫忙：', card: '已更新卡片：', plan: '已提議改計劃：', merge: '已收到，結束這一輪後開始' }[action.do] + (action.title || (action.todo ? '#' + action.todo : '')));
+  } else console.log('用法：node .wall/run.mjs ' + args[0] + ' "一句話說明"');
 } else {
   let cli;
   try {
@@ -58,8 +65,29 @@ if (args[0] === 'start') {
 `;
 
 // 從目前資料夾往上找 .wall/run.mjs。同一行在 bash、PowerShell、cmd 都能跑，所以不能用 $ 和反引號。
-const finder = (tool: 'claude' | 'codex') =>
-  `node -e "const p=require('path'),f=require('fs');let d=${tool === 'claude' ? 'process.env.CLAUDE_PROJECT_DIR||' : ''}process.cwd();for(;;){const s=p.join(d,'.wall','run.mjs');if(f.existsSync(s)){import(require('url').pathToFileURL(s).href);break}const n=p.dirname(d);if(n===d)break;d=n}" hook ${tool}`;
+const finder = (run: string) =>
+  `node -e "const p=require('path'),f=require('fs');let d=${run === 'hook claude' ? 'process.env.CLAUDE_PROJECT_DIR||' : ''}process.cwd();for(;;){const s=p.join(d,'.wall','run.mjs');if(f.existsSync(s)){import(require('url').pathToFileURL(s).href);break}const n=p.dirname(d);if(n===d)break;d=n}" ${run}`;
+
+const PRE_PUSH = `#!/bin/sh
+# 協作牆：還在等隊友同意的修改，先不要推到主線
+command -v node >/dev/null 2>&1 || exit 0
+exec ${finder('pre-push')} "$@"
+`;
+/** 推到主線前先問協作牆。專案原本就有 pre-push 的話不動它。 */
+export function installPrePush(root: string): boolean {
+  const [dir, common] = ['hooks', '.'].map((p) => path.resolve(root, git(root, ['rev-parse', '--git-path', p])?.trim() || '.'));
+  // husky 之類的工具會把 hooks 放進專案裡，那是大家共用的檔案，不要動。
+  if (dir === root || !(dir + path.sep).startsWith(common + path.sep)) return false;
+  const file = path.join(dir, 'pre-push');
+  const old = existsSync(file) ? readFileSync(file, 'utf8') : null;
+  if (old !== null && !old.includes('.wall')) return false;
+  if (old !== PRE_PUSH) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, PRE_PUSH);
+    chmodSync(file, 0o755);
+  }
+  return true;
+}
 
 const EDITS = { claude: 'Edit|Write|MultiEdit|NotebookEdit', codex: 'apply_patch' };
 const SHELLS = { claude: 'Bash|PowerShell', codex: 'Bash' };
@@ -80,18 +108,22 @@ function addHooks(file: string, tool: 'claude' | 'codex') {
     if (!hooks[event].length) delete hooks[event];
   }
   const add = (event: string, matcher?: string) =>
-    (hooks[event] ??= []).push({ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: finder(tool), timeout: 15 }] });
+    (hooks[event] ??= []).push({ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: finder(`hook ${tool}`), timeout: 15 }] });
   add('SessionStart');
   add('UserPromptSubmit');
-  add('PreToolUse', EDITS[tool]);
+  // Codex 的指令失敗時不會送出「執行後」，所以要從「執行前」就開始記。
+  add('PreToolUse', tool === 'codex' ? `${EDITS[tool]}|${SHELLS[tool]}` : EDITS[tool]);
   add('PostToolUse', `${EDITS[tool]}|${SHELLS[tool]}`);
   if (tool === 'claude') add('PostToolUseFailure', SHELLS[tool]);
   add('Stop');
   add('SessionEnd');
   if (tool === 'claude') {
-    // 只允許「回報任務名稱」這一個指令，免得每次都要按同意。
+    // 只允許跟隊友說明的指令，免得每次都要按同意。併回主線（merge）不在裡面，會先問使用者。
     const allow = ((settings.permissions ??= {}).allow ??= []);
-    if (!allow.includes(`Bash(${START_COMMAND}:*)`)) allow.push(`Bash(${START_COMMAND}:*)`);
+    for (const name of ['start', 'help', 'card', 'plan']) {
+      const rule = `Bash(node .wall/run.mjs ${name}:*)`;
+      if (!allow.includes(rule)) allow.push(rule);
+    }
   }
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(settings, null, 2) + '\n');
@@ -106,12 +138,13 @@ export function init(repo: Repo, server: string): Config {
   const old = readConfig(repo.root);
   const head = git(repo.root, ['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'])?.trim().replace(/^origin\//, '');
   const base = old?.base ?? head ?? mainRef(repo.root)?.ref.replace(/^refs\/(remotes\/origin|heads)\//, '') ?? 'main';
-  const config: Config = { server, repo: old?.repo ?? repoName(repo.root), base };
+  const config: Config = { server, repo: old?.repo ?? repoName(repo.root), base, ...(old?.check ? { check: old.check } : {}) };
   addHooks(path.join(repo.root, '.claude', 'settings.json'), 'claude');
   addHooks(path.join(repo.root, '.codex', 'hooks.json'), 'codex');
   writeJson(configFile(repo.root), config);
   writeFileSync(path.join(repo.root, '.wall', 'run.mjs'), STUB);
   writeFileSync(path.join(repo.root, '.wall', '.gitignore'), 'local/\n');
+  installPrePush(repo.root);
   return config;
 }
 
@@ -124,6 +157,7 @@ export async function join(server: string, code: string, deviceName?: string) {
   const { token, name } = await post<{ token: string; name: string }>(server, 'join', { code, device: deviceName ?? os.hostname(), repo: repoId }, undefined, 15_000);
   saveLogin(server, { token, name });
   rememberSelf();
+  installPrePush(repo.root);
   console.log(`已連線，你是 ${name}。`);
   if (!existing) {
     init(repo, server);
@@ -158,6 +192,9 @@ export async function status() {
     const full = path.join(repo.root, file);
     check(existsSync(full) && readFileSync(full, 'utf8').includes('.wall'), `${name} 的 hooks 已設定`, `${name} 的 hooks 不見了，執行 wall init 補回來`);
   }
+  if (!installPrePush(repo.root)) console.log('· 專案已經有自己的 pre-push，所以手動 push 到主線時，不會先檢查有沒有等人同意的決定');
+  const checks = findChecks(repo.root, config.check);
+  console.log(`· 併回主線前會執行：${checks.map((c) => c.command).join('、') || '沒有（找不到測試或 build）'}`);
   if (login) {
     try {
       await sync(repo, config, { event: 'watch', scan: true, timeout: 10_000 });

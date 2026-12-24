@@ -89,4 +89,52 @@ export const SCHEMA = [
     delivered_at timestamptz,
     unique (task_id, key)
   )`,
+  // 要馬上停下來看的通知（計劃改了、決定被否決），會擋一次修改，確定 AI 先讀到
+  `alter table wall.notices add column if not exists urgent boolean not null default false`,
+  // 隊友讓出來、替對方保留的位置
+  `alter table wall.claims add column if not exists reserved boolean not null default false`,
+  // merge_state: asked（使用者說可以併）→ running → merged；gated 是在等隊友同意
+  `alter table wall.tasks add column if not exists merge_state text check (merge_state in ('asked','running','gated','failed','merged'))`,
+  `alter table wall.tasks add column if not exists merge_note text`,
+  // kind: help（卡住）、choice（重大選擇）、plan（改計劃）、swap（換順序）
+  // status: open → yes / no；closed 是不用再決定了
+  `create table if not exists wall.cards (
+    id serial primary key,
+    kind text not null check (kind in ('help','choice','plan','swap')),
+    status text not null default 'open' check (status in ('open','yes','no','closed')),
+    key text not null,
+    task_id int references wall.tasks(id),
+    member_id int not null references wall.members(id),
+    title text not null,
+    detail text not null default '',
+    options jsonb not null default '[]',
+    data jsonb not null default '{}',
+    version int not null default 1,
+    deadline timestamptz,
+    helper_id int references wall.members(id),
+    result text,
+    created_at timestamptz not null default now(),
+    decided_at timestamptz,
+    recorded_at timestamptz,
+    record_after timestamptz not null default now()
+  )`,
+  `create unique index if not exists cards_open on wall.cards (key) where status = 'open'`,
+  `create table if not exists wall.votes (
+    card_id int not null references wall.cards(id),
+    member_id int not null references wall.members(id),
+    version int not null,
+    choice int not null,
+    note text not null default '',
+    created_at timestamptz not null default now(),
+    primary key (card_id, member_id)
+  )`,
+  `alter table wall.tasks add column if not exists cancelled_by int references wall.cards(id)`,
+  // 每個工作目錄拿到新版主線了沒
+  `create table if not exists wall.places (
+    device_id int not null references wall.devices(id),
+    workspace text not null,
+    state text not null check (state in ('latest','dirty','conflict')),
+    updated_at timestamptz not null default now(),
+    primary key (device_id, workspace)
+  )`,
 ];

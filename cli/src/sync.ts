@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { SyncBody, SyncResult } from '../../web/lib/service.ts';
+import { majorItems, planEdit, type Change } from './major.ts';
 import type { Unit } from '../../web/lib/units.ts';
 import { isOnMain, pendingUnits, tidy } from './diff.ts';
 import { changedFiles, git, mainRef, mergeBase, readBlobs, statusOf, type Repo } from './git.ts';
@@ -44,18 +45,21 @@ export function readWork(root: string, file: string): string | null | undefined 
 
 const MAX_FILES = 500;
 
-/** 這個工作目錄裡，所有還沒併回主線的修改。 */
-export async function pendingWork(repo: Repo, main: string): Promise<Unit[]> {
+/** 這個工作目錄裡，所有還沒併回主線的修改，以及其中要先問過隊友的部分。 */
+export async function pendingWork(repo: Repo, main: string): Promise<NonNullable<SyncBody['scan']>> {
   const base = (repo.head && mergeBase(repo.root, repo.head, main)) || main;
   const files = changedFiles(repo.root, base).filter(tracked).slice(0, MAX_FILES);
   const olds = readBlobs(repo.root, files.map((file) => ({ ref: base, file })));
   const news = base === main ? olds : readBlobs(repo.root, files.map((file) => ({ ref: main, file })));
   const units: Unit[] = [];
+  const changes: Change[] = [];
   for (const [i, file] of files.entries()) {
     const work = readWork(repo.root, file);
-    if (work !== undefined) units.push(...(await pendingUnits(file, olds[i], work, news[i])));
+    if (work === undefined) continue;
+    units.push(...(await pendingUnits(file, olds[i], work, news[i])));
+    if (work !== (news[i] && tidy(news[i]))) changes.push({ file, before: olds[i] && tidy(olds[i]), after: work });
   }
-  return units;
+  return { units, main, items: majorItems(changes), plan: planEdit(changes) };
 }
 
 /** 檢查大家的登記，哪些內容已經出現在主線上。 */
@@ -105,8 +109,10 @@ const rebasing = (repo: Repo) =>
     }
   });
 
-export type Extra = Pick<SyncBody, 'event' | 'session' | 'tool' | 'check' | 'begin'> & {
+export type Extra = Omit<SyncBody, 'repo' | 'workspace' | 'branch' | 'scan' | 'merged' | 'dropped'> & {
   scan?: boolean;
+  /** 就算檔案沒變也重新比對 */
+  force?: boolean;
   /** 沒有變化、剛剛也同步過，就不用再連伺服器 */
   lazy?: boolean;
   timeout?: number;
@@ -117,7 +123,7 @@ export async function sync(repo: Repo, config: Config, extra: Extra): Promise<Sy
   const login = readLogin(config.server);
   if (!login) throw new ApiError('這台電腦還沒連到協作牆', 401);
   const state = workspaceState(repo.root);
-  const { scan, lazy, timeout, ...rest } = extra;
+  const { scan, lazy, force, timeout, ...rest } = extra;
   const body: SyncBody = { ...rest, repo: config.repo, workspace: workspaceId(repo.root), branch: repo.branch };
 
   let print: string | null = null;
@@ -126,12 +132,13 @@ export async function sync(repo: Repo, config: Config, extra: Extra): Promise<Sy
     const claims = state.read<SyncResult['claims']>('claims') ?? [];
     body.dropped = findDropped(repo, claims);
     print = fingerprint(repo, main.sha);
-    if (print !== state.read<string>('scanned')) {
-      body.scan = { units: await pendingWork(repo, main.sha), main: main.sha };
+    if (force || print !== state.read<string>('scanned')) {
+      body.scan = await pendingWork(repo, main.sha);
       body.merged = await findMerged(repo.root, claims, main.sha);
     }
   }
-  if (lazy && !body.scan && !body.begin && !body.dropped?.length && state.age('synced') < 60) return null;
+  const news = Object.keys(rest).some((k) => !['event', 'session', 'tool'].includes(k) && rest[k as keyof typeof rest] !== undefined);
+  if (lazy && !body.scan && !news && !body.dropped?.length && state.age('synced') < 60) return null;
   const result = await post<SyncResult>(config.server, 'sync', body, login.token, timeout);
   state.write('claims', result.claims);
   state.touch('synced');

@@ -32,7 +32,17 @@ export function writeJson(file: string, data: unknown, mode?: number) {
   }
 }
 
-export type Config = { server: string; repo: string; base?: string };
+export const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** check：併回主線前要跑的指令，不寫就自動找 */
+export type Config = { server: string; repo: string; base?: string; check?: string };
 export const configFile = (root: string) => path.join(root, '.wall', 'config.json');
 export function readConfig(root: string): Config | null {
   const config = readJson<Config>(configFile(root));

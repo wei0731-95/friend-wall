@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-const ENV = {
-  ...process.env,
+// git 執行 pre-push 時會留下這些變數，帶著走會讓其他 git 指令看錯地方。
+const { GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE, GIT_PREFIX, ...inherited } = process.env;
+const ENV: NodeJS.ProcessEnv = {
+  ...inherited,
   GIT_OPTIONAL_LOCKS: '0',
   // 背景抓取時絕不能跳出登入視窗或卡在等密碼。
   GIT_TERMINAL_PROMPT: '0',
@@ -16,6 +18,14 @@ function run(cwd: string, args: string[], input?: string, timeout = 15_000): Buf
     cwd, input, timeout, env: ENV, windowsHide: true, maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'],
   });
   return res.status === 0 ? res.stdout : null;
+}
+
+/** 要告訴使用者為什麼失敗時用這個。 */
+export function tryGit(cwd: string, args: string[], options: { timeout?: number; env?: Record<string, string>; input?: string } = {}): { ok: boolean; out: string; err: string } {
+  const res = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
+    cwd, input: options.input ?? '', timeout: options.timeout ?? 60_000, env: { ...ENV, ...options.env }, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  });
+  return { ok: res.status === 0, out: res.stdout ?? '', err: (res.stderr || res.error?.message || '').trim() };
 }
 
 /** 執行 git；失敗回傳 null，由呼叫的人決定怎麼辦。 */
@@ -109,4 +119,13 @@ export function relativeTo(root: string, cwd: string, file: string): string | nu
   }
   const rel = path.relative(root, full);
   return !rel || rel.startsWith('..') || path.isAbsolute(rel) ? null : rel.replaceAll('\\', '/');
+}
+
+export const isAncestor = (root: string, a: string, b: string) => a === b || git(root, ['merge-base', '--is-ancestor', a, b]) !== null;
+export const mainName = (ref: string) => ref.replace(/^refs\/(remotes\/origin|heads)\//, '');
+
+/** 正在合併、rebase、cherry-pick 到一半，這時不能動它。 */
+export function midway(root: string): boolean {
+  const dir = git(root, ['rev-parse', '--absolute-git-dir'])?.trim();
+  return !dir || ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'index.lock'].some((f) => existsSync(path.join(dir, f)));
 }

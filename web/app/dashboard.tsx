@@ -11,6 +11,7 @@ const STATES: Record<Worker['state'], [icon: string, label: string]> = {
   blocked: ['■', '停下等隊友'],
   ready: ['▶', '可以繼續了'],
   offline: ['–', '離線'],
+  stuck: ['!', '需要幫忙'],
 };
 const COLUMNS: [Status, string, string][] = [
   ['todo', '待辦', '還沒有待辦。新增一張，AI 開始時也會看到。'],

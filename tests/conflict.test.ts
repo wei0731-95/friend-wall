@@ -70,7 +70,7 @@ test('AI 停下後，儀表顯示在等誰', async () => {
   await ben.stop();
   const w = await worker('ben');
   assert.equal(w!.state, 'blocked');
-  assert.deepEqual(w!.waitingFor, [{ file: 'src/auth.js', label: 'login()', who: 'amy' }]);
+  assert.deepEqual(w!.waitingFor.map(({ file, label, who }) => [file, label, who]), [['src/auth.js', 'login()', 'amy']]);
 });
 
 test('對話關掉後，還在等隊友的任務不會從儀表消失', async () => {

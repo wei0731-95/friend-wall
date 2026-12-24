@@ -94,6 +94,7 @@ export class Web {
 
 export type HookResult = { deny: string | null; context: string | null; message: string | null };
 
+let calls = 0;
 export class Person {
   name: string;
   dir: string;
@@ -139,6 +140,17 @@ export class Person {
     const post = await this.hook('PostToolUse', call);
     return { ...pre, after: post.context };
   }
+  /** 執行一個指令並回報成功或失敗，跟兩種 AI 工具真實的行為一樣：Codex 失敗時只有「執行前」。 */
+  async command(command: string, ok: boolean, output = '') {
+    const call = { tool_name: 'Bash', tool_input: { command }, tool_use_id: `call-${++calls}` };
+    const pre = this.tool === 'codex' ? await this.hook('PreToolUse', call) : null;
+    if (pre?.deny) return pre;
+    if (ok) return this.hook('PostToolUse', { ...call, tool_response: this.tool === 'codex' ? output : { stdout: output, stderr: '' } });
+    return this.tool === 'codex' ? pre! : this.hook('PostToolUseFailure', { ...call, error: 'Exit code 1' });
+  }
+  /** AI 執行 .wall/run.mjs 的其他指令，例如 help、plan、merge。 */
+  say = (...args: string[]) =>
+    this.shell(`node .wall/run.mjs ${args[0]} …`, () => run(this.dir, process.execPath, ['.wall/run.mjs', ...args], { WALL_HOME: 'Z:/none' }));
   /** AI 執行 .wall/run.mjs start。家目錄故意指到不存在的地方，像在沙盒裡一樣。 */
   start = (...args: string[]) =>
     this.shell('node .wall/run.mjs start …', () => run(this.dir, process.execPath, ['.wall/run.mjs', 'start', ...args], { WALL_HOME: 'Z:/none' }));
@@ -166,11 +178,10 @@ export async function makeTeam(url: string, people: [string, 'claude' | 'codex']
   const webs: Web[] = [];
   for (const [name, tool] of people) {
     const dir = path.join(temp(name), 'app');
-    sh(path.dirname(dir), 'git', ['clone', '-q', origin, dir]);
+    sh(path.dirname(dir), 'git', ['clone', '-q', '-c', 'core.autocrlf=false', origin, dir]);
     const p = new Person(name, dir, tool);
     p.git('config', 'user.name', name);
     p.git('config', 'user.email', `${name}@example.invalid`);
-    p.git('config', 'core.autocrlf', 'false');
     if (!team.length) {
       p.git('checkout', '-q', '-b', 'main');
       p.write('src/auth.js', APP);
@@ -198,9 +209,8 @@ export async function makeTeam(url: string, people: [string, 'claude' | 'codex']
 /** 後來才加入的朋友：clone 之後只要 join，專案設定已經在裡面。 */
 export async function joinTeam(url: string, team: { origin: string }, name: string, tool: 'claude' | 'codex') {
   const dir = path.join(temp(name), 'app');
-  sh(path.dirname(dir), 'git', ['clone', '-q', team.origin, dir]);
+  sh(path.dirname(dir), 'git', ['clone', '-q', '-c', 'core.autocrlf=false', team.origin, dir]);
   const p = new Person(name, dir, tool);
-  p.git('config', 'core.autocrlf', 'false');
   const web = await new Web(url).login(name);
   const { code } = (await web.call('POST', 'invites')).data;
   const joined = await p.wall('join', url, code);

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { baseUrl, cookie, dataDir, githubLogin, githubLoginUrl, isLocal, isLoopback, missingConfig, readCookie, sign, verify } from './auth.ts';
+import * as cards from './cards.ts';
 import { openDb, type Db, type Row } from './db.ts';
 import * as wall from './service.ts';
 
@@ -122,6 +123,28 @@ async function route(req: Request): Promise<Response> {
       break;
     case 'PATCH tasks/:id':
       await wall.moveTask(db, id, (await readBody(req)).status);
+      break;
+    case 'POST tasks/:id/merge':
+    case 'DELETE tasks/:id/merge':
+      await wall.setMerge(db, id, me, req.method === 'POST');
+      break;
+    case 'POST cards':
+      await cards.createPlan(db, me, await readBody(req));
+      break;
+    case 'PATCH cards/:id':
+      await cards.editPlan(db, me, id, await readBody(req));
+      break;
+    case 'POST cards/:id/vote':
+      await cards.vote(db, me, id, await readBody(req));
+      break;
+    case 'POST cards/:id/help':
+      await cards.claimHelp(db, me, id);
+      break;
+    case 'POST cards/:id/close':
+      await cards.resolveCard(db, me, id, await readBody(req));
+      break;
+    case 'POST blocks/:id/swap':
+      await cards.askSwap(db, me, id, await readBody(req));
       break;
     case 'POST claims/:id/release':
       await wall.releaseClaim(db, id, me);
