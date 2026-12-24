@@ -153,6 +153,16 @@ test('同一面牆的兩個專案互不影響', async () => {
   assert.equal((await call('GET', '/api/state', { cookie })).data.projects.length, 3);
 });
 
+test('很多台電腦同時第一次接上同一個專案', async () => {
+  const cookie = (await signIn()).session!.split(';')[0];
+  const asked = await Promise.all(Array.from({ length: 6 }, async () => (await call('POST', '/api/cli/connect', { body: { device: 'pc', repo: 'team/new' } })).data));
+  await Promise.all(asked.map(({ code }) => call('POST', '/api/connect', { cookie, body: { code, allow: true } })));
+  const got = await Promise.all(asked.map(({ secret }) => call('POST', '/api/cli/connect/poll', { body: { secret } })));
+  assert.ok(got.every((r) => r.data.token));
+  const { projects } = (await call('GET', '/api/state', { cookie })).data;
+  assert.equal(projects.filter((p: any) => p.repo === 'team/new').length, 1);
+});
+
 test('同時湧入很多請求也只有一個人登記成功', async () => {
   const cookie = (await signIn()).session!.split(';')[0];
   const token = await connect(cookie);

@@ -17,9 +17,11 @@ const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 /** 這台電腦正在做的專案。第一次出現就建立，不用另外設定。 */
 async function openProject(q: Query, device: Device, repo: string, watching: boolean): Promise<Row> {
   if (!REPO.test(repo)) throw new UserError('看不懂專案名稱');
-  let [project] = await q(`select * from wall.projects where lower(repo) = lower($1)`, [repo]);
+  const find = () => q(`select * from wall.projects where lower(repo) = lower($1)`, [repo]);
+  let [project] = await find();
   if (!project) {
-    [project] = await q(`insert into wall.projects (repo) values ($1) returning *`, [repo]);
+    await q(`insert into wall.projects (repo) values ($1) on conflict do nothing`, [repo]); // 兩台電腦可能同時第一次接上
+    [project] = await find();
     await q(`update wall.tasks set project_id = $1 where project_id is null`, [project.id]); // 還沒有專案時先寫下的待辦
   }
   if (project.hidden_at && !watching) await q(`update wall.projects set hidden_at = null where id = $1`, [project.id]);
