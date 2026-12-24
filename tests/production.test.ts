@@ -1,0 +1,113 @@
+// 正式環境的走法：真正的 postgres 連線（連到測試用的資料庫）和 GitHub 登入（連到假的 GitHub）。
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net, { type AddressInfo } from 'node:net';
+import { after, before, test } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+
+const listen = (s: http.Server | net.Server) => new Promise<number>((done) => s.listen(0, '127.0.0.1', () => done((s.address() as AddressInfo).port)));
+let login = 'Amy';
+const github = http.createServer((req, res) => {
+  res.setHeader('content-type', 'application/json');
+  res.end(JSON.stringify(req.url === '/user' ? { login } : { access_token: 't' }));
+});
+let pg: PGlite, socket: PGLiteSocketServer, api: typeof import('../web/lib/api.ts');
+
+before(async () => {
+  const base = `http://127.0.0.1:${await listen(github)}`;
+  const probe = net.createServer();
+  const port = await listen(probe);
+  await new Promise((done) => probe.close(done));
+  pg = await PGlite.create();
+  socket = new PGLiteSocketServer({ db: pg, port, host: '127.0.0.1', maxConnections: 5 });
+  await socket.start();
+  Object.assign(process.env, {
+    DATABASE_URL: `postgres://postgres:postgres@127.0.0.1:${port}/postgres?sslmode=disable`,
+    WALL_OWNER: 'amy', WALL_SECRET: 'x'.repeat(40), GITHUB_CLIENT_ID: 'id', GITHUB_CLIENT_SECRET: 'sec', GITHUB_BASE_URL: base, GITHUB_API_URL: base,
+  });
+  api = await import('../web/lib/api.ts');
+});
+after(async () => {
+  await (await api.getDb()).close();
+  await socket.stop();
+  await pg.close();
+  github.close();
+});
+
+async function call(method: string, url: string, opts: { cookie?: string; body?: unknown; token?: string } = {}) {
+  const headers: Record<string, string> = { host: 'wall.test', 'x-forwarded-host': 'wall.test', 'x-forwarded-proto': 'https', origin: 'https://wall.test' };
+  if (opts.cookie) headers.cookie = opts.cookie;
+  if (opts.token) headers.authorization = `Bearer ${opts.token}`;
+  const res = await api.handleApi(new Request(`http://internal${url}`, { method, headers, body: opts.body ? JSON.stringify(opts.body) : undefined }));
+  const text = await res.text();
+  return { status: res.status, to: res.headers.get('location'), cookies: res.headers.getSetCookie(), data: text ? JSON.parse(text) : null };
+}
+async function signIn() {
+  const first = await call('GET', '/api/auth/login');
+  const url = new URL(first.to!);
+  const jar = first.cookies[0].split(';')[0];
+  const back = await call('GET', `/api/auth/callback?code=x&state=${url.searchParams.get('state')}`, { cookie: jar });
+  return { url, jar, back, session: back.cookies.find((c) => c.startsWith('wall_session=')) };
+}
+
+test('GitHub 登入：不要求權限，名單上的人才進得來', async () => {
+  const { url, jar, back, session } = await signIn();
+  assert.equal(url.searchParams.get('scope'), null);
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://wall.test/api/auth/callback');
+  assert.equal(back.to, 'https://wall.test/');
+  assert.match(session!, /HttpOnly; SameSite=Lax; Max-Age=\d+; Secure/);
+  assert.equal((await call('GET', '/api/auth/callback?code=x&state=nope', { cookie: jar })).to, 'https://wall.test/?error=expired');
+  login = 'stranger';
+  const other = await signIn();
+  assert.equal(other.back.to, 'https://wall.test/?error=not_member');
+  assert.equal(other.session, undefined);
+  login = 'Amy';
+});
+
+test('正式環境不能用本機登入', async () => {
+  assert.equal((await call('POST', '/api/auth/local', { body: { name: 'hacker' } })).status, 403);
+});
+
+test('透過 postgres 連線登記、擋下、釋出、讀儀表', async () => {
+  const cookie = (await signIn()).session!.split(';')[0];
+  const connect = async () => {
+    const { code, server } = (await call('POST', '/api/invites', { cookie })).data;
+    assert.equal(server, 'https://wall.test');
+    return (await call('POST', '/api/cli/join', { body: { code, device: 'pc', repo: 'a/b' } })).data.token as string;
+  };
+  const [one, two] = [await connect(), await connect()];
+  const sync = (token: string, session: string, extra: object) =>
+    call('POST', '/api/cli/sync', { token, body: { event: 'tool', session, tool: 'codex', workspace: session, branch: 'main', repo: 'a/b', ...extra } });
+  const unit = { file: 'a.js', unit: 'S:login' };
+  assert.equal((await sync(one, 's1', { check: [unit] })).data.decision, 'allow');
+  assert.equal((await sync(one, 's1', { scan: { main: 'm1', units: [{ ...unit, hash: 'h1' }] } })).status, 200);
+  const blocked = (await sync(two, 's2', { check: [unit] })).data;
+  assert.equal(blocked.decision, 'deny');
+  const claim = blocked.claims[0];
+  assert.deepEqual([claim.hash, claim.main, claim.mine], ['h1', 'm1', false]);
+  await sync(one, 's1', { scan: { main: 'm2', units: [] }, merged: [claim.id] });
+  await sync(one, 's1', { event: 'stop' });
+  const { data } = await call('GET', '/api/state', { cookie });
+  assert.equal(data.me.login, 'amy');
+  assert.equal(data.repo, 'a/b');
+  assert.equal(data.avoided.total, 1);
+  assert.ok(data.workers.some((w: any) => w.state === 'ready'));
+  assert.equal((await sync(two, 's2', { check: [unit] })).data.decision, 'allow');
+});
+
+test('同時湧入很多請求也只有一個人登記成功', async () => {
+  const cookie = (await signIn()).session!.split(';')[0];
+  const { code } = (await call('POST', '/api/invites', { cookie })).data;
+  const token = (await call('POST', '/api/cli/join', { body: { code, device: 'pc', repo: 'a/b' } })).data.token;
+  const results = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+    call('POST', '/api/cli/sync', { token, body: { event: 'tool', session: `r${i}`, tool: 'claude', workspace: `r${i}`, branch: 'main', check: [{ file: 'race.js', unit: '*' }] } })));
+  assert.equal(results.filter((r) => r.data.decision === 'allow').length, 1);
+});
+
+test('缺少環境變數時說明缺哪些', async () => {
+  delete process.env.GITHUB_CLIENT_ID;
+  const res = await call('GET', '/api/state');
+  assert.equal(res.status, 503);
+  assert.match(res.data.error, /GITHUB_CLIENT_ID/);
+});

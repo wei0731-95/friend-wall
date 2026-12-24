@@ -1,0 +1,23 @@
+{
+  "name": "friend-wall-cli",
+  "version": "0.1.0",
+  "description": "朋友專案協作牆：電腦上的小程式",
+  "type": "module",
+  "bin": {
+    "wall": "dist/bin.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@vscode/tree-sitter-wasm": "^0.3.1",
+    "diff": "^8.0.4",
+    "esbuild": "^0.28.2"
+  }
+}
