@@ -1,1 +1,10 @@
-{ "version": "", "files": {} }
+{
+  "version": "d3b5d76c5e90",
+  "files": {
+    "linux-arm64": "309f3a77f6ba80860fff963bd458311be7e1b0944cf31f466b5d237bc43005b7",
+    "linux-x64": "2c0aee5e744e9fe1800e69ad4da1dc2f46a9f40f1c29a240f91a99f31b844355",
+    "mac-arm64": "2d99eb65b46b80b69d02beb8b5dcb1c27373def4f09895c0819af58d3bf0136d",
+    "mac-x64": "168cebc268ad26da37c1af1eddd5b8a322d1db5c1d045eb22907414675c1a943",
+    "windows-x64": "1ef6d85e6878a160139b4d5568876f2f5d43567bbfe287efeb277998e9fca1ca"
+  }
+}
