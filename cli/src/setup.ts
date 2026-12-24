@@ -60,7 +60,7 @@ if (['start', 'help', 'card', 'plan', 'merge'].includes(args[0])) {
     cli = JSON.parse(readFileSync(path.join(home, 'cli.json'), 'utf8')).path;
   } catch {}
   if (cli && existsSync(cli)) await (await import(pathToFileURL(cli).href)).main(args);
-  else if (args[0] !== 'hook') console.log('這台電腦還沒安裝協作牆的小程式，先略過即可。');
+  else if (args[0] !== 'hook' && args[0] !== 'pre-push') console.log('這台電腦還沒安裝協作牆的小程式，先略過即可。');
 }
 `;
 

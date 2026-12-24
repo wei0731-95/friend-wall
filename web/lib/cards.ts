@@ -89,7 +89,11 @@ export async function writeCard(q: Query, task: Row, text: CardText) {
   } else if (text.kind === 'plan') {
     await openPlan(q, task.member_id, task, text);
   } else {
-    const [card] = await q(`select * from wall.cards where id = $1 and task_id = $2 and status = 'open' and kind <> 'swap'`, [text.id ?? 0, task.id]);
+    // 對話關掉又重開，還是同一個工作目錄，就可以接著寫。
+    const [card] = await q(
+      `select c.* from wall.cards c join wall.tasks t on t.id = c.task_id where c.id = $1 and t.device_id = $2 and t.workspace = $3 and c.status = 'open' and c.kind <> 'swap'`,
+      [text.id ?? 0, task.device_id, task.workspace],
+    );
     if (!card) return;
     // 只有投票選項會影響票的意思；「同意」一定是第一個。
     const options = card.kind === 'choice' && text.options.length ? [text.options[0], ...(text.options.slice(1).length ? text.options.slice(1) : ['改回來'])] : card.kind === 'plan' ? card.options : text.options;
@@ -326,7 +330,7 @@ async function decide(q: Query, card: Row, status: 'yes' | 'no', votes: Vote[]) 
     where status in ('session','doing') and (turn <> 'ended' and last_active_at > now() - interval '1 day'
       or exists (select 1 from wall.claims c where c.task_id = wall.tasks.id and c.released_at is null))`);
   for (const t of active) {
-    const mine = cancels.includes(t.id) ? `你正在做的「${t.title ?? '這個任務'}」已經取消：停下來告訴使用者，不要再改，也不要併回主線。` : '先確認手上的工作還符合新計劃，再繼續。';
+    const mine = cancels.includes(t.id) ? `你正在做的「${t.title ?? '這個任務'}」已經取消：停下來告訴使用者，不要再改，也不要併回主線。` : '改檔前先比對：如果使用者這次要你做的事跟新計劃不一樣，先停下來告訴使用者哪裡不一樣，等使用者回覆，不要直接做。沒有不一樣就繼續。';
     await notify(q, t.id, `newplan:${card.id}`, `${what}${mine}`, true);
   }
 }
@@ -390,7 +394,7 @@ export async function takeRecords(q: Query, device: Device, workspace: string): 
     }
     const by = (await votesOf(q, c)).filter((v) => v.member_id !== c.member_id).map((v) => v.name);
     const reason = [c.detail, c.result].filter(Boolean).join('；');
-    out.push({ id: c.id, text: `- ${c.day} ${VERDICT[c.kind][c.status === 'yes' ? 0 : 1]}：${c.title}。${reason ? `原因：${reason}。` : ''}（${c.who} 提出${by.length ? `，${by.join('、')} 投票` : ''}，協作牆 #${c.id}）` });
+    out.push({ id: c.id, text: `- ${c.day} ${VERDICT[c.kind][c.status === 'yes' ? 0 : 1]}：${c.title.replace(/[？?。.！!]+$/, '')}。${reason ? `原因：${reason}。` : ''}（${c.who} 提出${by.length ? `，${by.join('、')} 投票` : ''}，協作牆 #${c.id}）` });
   }
   if (out.length) await q(`update wall.cards set record_after = now() + interval '2 minutes' where id in ${idList}`, [JSON.stringify(out.map((r) => r.id))]);
   return out;

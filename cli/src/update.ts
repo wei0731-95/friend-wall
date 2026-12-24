@@ -14,7 +14,7 @@ export function takeMain(repo: Repo, config: Config): 'latest' | 'dirty' | 'conf
   if (!main || !repo.head || repo.branch === 'HEAD' || midway(root)) return undefined;
   if (isAncestor(root, main.sha, repo.head)) return 'latest';
   if (statusOf(root) !== '') return 'dirty';
-  const merged = tryGit(root, ['merge', '--no-edit', main.sha], { timeout: 60_000 });
+  const merged = tryGit(root, ['merge', '-m', '合併最新主線', main.sha], { timeout: 60_000 });
   if (!merged.ok) {
     git(root, ['merge', '--abort']);
     return 'conflict';

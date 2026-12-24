@@ -11,6 +11,8 @@ type Say = (note: string) => Promise<void> | void;
 
 /** 這些檔案常常放密碼或金鑰，不能自動 commit。範本（.env.example）可以。 */
 const SECRET = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]+)?|[^/]*\.(pem|p12|pfx|keystore)|id_(rsa|ed25519|ecdsa)|credentials\.json|service[-_]?account[^/]*\.json)$/i;
+/** 由工具產生的套件鎖定檔：檢查時會被更新，衝突時重新產生就好。 */
+const LOCK = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock)$/;
 export const CHECK_LOG = '.wall/local/check.log';
 
 type Lock = { pid: number };
@@ -80,6 +82,12 @@ async function steps(repo: Repo, config: Config, say: Say): Promise<MergeResult>
       if (!(await runCommand(root, c, logFile))) return { failed: name, ran };
       ran.push(name);
     }
+    // 檢查時更新的鎖定檔就是剛剛測過的內容，一起併回去，不然主線會缺一塊。
+    const locks = dirtyFiles(root).map((d) => d.file).filter((f) => LOCK.test(f));
+    if (locks.length) {
+      git(root, ['add', '--', ...locks]);
+      tryGit(root, ['commit', '-m', '更新套件鎖定檔']);
+    }
     return { ran };
   };
 
@@ -93,19 +101,24 @@ async function steps(repo: Repo, config: Config, say: Say): Promise<MergeResult>
         if (own.failed) return fail(`紀錄在 ${CHECK_LOG}`, `檢查沒過：${own.failed}`);
       }
       const before = head();
-      const merged = tryGit(root, ['merge', '--no-edit', main.sha], { timeout: 120_000 });
+      const merged = tryGit(root, ['merge', '-m', '合併最新主線', main.sha], { timeout: 120_000 });
       if (!merged.ok) {
         const files = (git(root, ['diff', '--name-only', '--diff-filter=U', '-z']) ?? '').split('\0').filter(Boolean);
-        git(root, ['merge', '--abort']);
-        return files.length
-          ? fail(`兩邊的修改都還在。請跟 AI 說「合併 origin/${base}，處理衝突」，處理好再併一次`, `和主線的新內容衝突：${files.slice(0, 5).join('、')}`)
+        // 只有鎖定檔衝突：先用主線的，等一下安裝和檢查時會補上這邊的套件。
+        const solved = files.length > 0 && files.every((f) => LOCK.test(f))
+          && tryGit(root, ['checkout', '--theirs', '--', ...files]).ok && tryGit(root, ['add', '--', ...files]).ok && tryGit(root, ['commit', '--no-edit']).ok;
+        if (!solved) git(root, ['merge', '--abort']);
+        if (!solved) return files.length
+          ? fail(`兩邊的修改都還在。請跟 AI 說「合併 origin/${base}，處理衝突」，處理好再併一次`, `和主線的新內容衝突：${files.filter((f) => !LOCK.test(f)).slice(0, 5).join('、')}`)
           : fail(`合併主線沒有成功：${merged.err.split('\n')[0]}`);
       }
       await refreshPackages(root, before, logFile, say);
     }
     if (tested !== head()) {
-      tested = head();
+      const start = head();
       const result = await check(round || checked.length ? '合併主線後再檢查一次' : '檢查');
+      tested = head();
+      if (git(root, ['diff', '--name-only', start, tested])?.trim().split('\n').some((f) => f && !LOCK.test(f))) return fail('檢查的時候檔案又被改了，請再按一次');
       if (result.failed) return fail(`紀錄在 ${CHECK_LOG}`, `檢查沒過：${result.failed}`);
       checked = result.ran;
     }
@@ -130,8 +143,8 @@ async function steps(repo: Repo, config: Config, say: Say): Promise<MergeResult>
 /** 隊友加了套件：合併後先安裝，不然檢查一定不會過。 */
 async function refreshPackages(root: string, before: string, logFile: string, say: Say) {
   const files = (git(root, ['diff', '--name-only', '-z', before, 'HEAD']) ?? '').split('\0');
-  for (const file of files.filter((f) => /(^|\/)package\.json$/.test(f)).slice(0, 5)) {
-    const cwd = path.dirname(file);
+  const folders = new Set(files.filter((f) => /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/.test(f)).map((f) => path.dirname(f)));
+  for (const cwd of [...folders].slice(0, 5)) {
     const command = `${packageManager(path.join(root, cwd))} install`;
     await say(`安裝新的套件：${command}`);
     await runCommand(root, { command, cwd }, logFile);

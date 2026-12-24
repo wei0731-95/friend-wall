@@ -350,12 +350,27 @@ async function beginTask(q: Query, device: Device, body: SyncBody, task: Row): P
       [task.id, name],
     );
   }
+  await adoptOrphans(q, task);
   await q(`update wall.claims set released_at = now(), release_reason = 'replanned' where task_id = $1 and kind = 'plan' and released_at is null`, [task.id]);
   for (const file of new Set(files.map((f) => f.replaceAll('\\', '/').replace(/^\.\//, '')))) {
     await insertClaim(q, device, body, task, 'plan', { file, unit: '*' });
   }
   await remindSameFile(q, device, body, task, files.map((file) => ({ file, unit: '*' })));
   return task;
+}
+
+/** 上一個對話沒寫名稱、或做的是同一件事，然後關掉了：它留下的修改和卡片，接到現在這個任務。有人正在等它的話先不動。 */
+async function adoptOrphans(q: Query, task: Row) {
+  const rows = await q(
+    `select t.id from wall.tasks t where t.device_id = $1 and t.workspace = $2 and t.id <> $3 and (t.title is null or t.title = $4) and t.turn = 'ended' and t.status in ('session','doing')
+       and not exists (select 1 from wall.blocks b where t.id in (b.blocked_task, b.blocker_task) and b.resolved_at is null)`,
+    [task.device_id, task.workspace, task.id, task.title],
+  );
+  if (!rows.length || !task.title) return;
+  const old = JSON.stringify(rows.map((r) => r.id));
+  await q(`update wall.claims set task_id = $2 where released_at is null and task_id in ${idList}`, [old, task.id]);
+  await q(`update wall.cards set task_id = $2 where status = 'open' and kind <> 'help' and task_id in ${idList}`, [old, task.id]);
+  await q(`update wall.tasks set status = 'archived' where id in ${idList}`, [old]);
 }
 
 async function insertClaim(q: Query, device: Device, body: SyncBody, task: Row, kind: string, u: Unit): Promise<Row> {

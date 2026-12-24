@@ -106,3 +106,34 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .copy { display: flex; gap: 8px; align-items: center; justify-content: space-between; background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 8px 8px 8px 12px; }
 .copy button { flex: none; }
+
+.tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); align-items: start; }
+.decision { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; gap: 8px; min-width: 0; }
+.decision.asks { border-color: var(--warn-line); }
+.decision h3 { font-size: 16px; }
+.kind { font-size: 13px; }
+.detail { overflow-wrap: anywhere; }
+.lines { background: var(--page); border-radius: 6px; padding: 8px 10px; font: 13px/1.6 var(--mono); max-height: 200px; overflow: auto; overflow-wrap: anywhere; }
+.lines .plus { color: var(--good); }
+.lines .minus { color: var(--danger); }
+.decision dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 14px; }
+.decision dt { color: var(--soft); white-space: nowrap; }
+.decision dd { overflow-wrap: anywhere; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.choices button[aria-pressed='true'] { border-color: var(--accent); font-weight: 600; }
+.wait .choices { margin-top: 6px; }
+details { margin-top: 12px; }
+summary { cursor: pointer; padding: 8px 0; }
+.past { display: grid; gap: 10px; }
+.receipts { font-size: 13px; color: var(--soft); padding-left: 12px; }
+.receipts .ignored { color: var(--danger); }
+.merge { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.merge p { overflow-wrap: anywhere; }
+.form { display: grid; gap: 14px; }
+.form label { display: grid; gap: 4px; }
+.form .check { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.form .check input { min-height: 0; width: 18px; height: 18px; flex: none; }
+textarea { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--edge); border-radius: 6px; padding: 7px 12px; resize: vertical; }
+fieldset { border: 0; padding: 0; }
+legend { padding: 0; }

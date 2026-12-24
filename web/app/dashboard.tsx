@@ -1,8 +1,10 @@
 'use client';
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import type { Card } from '../lib/cards.ts';
 import type { State, Worker } from '../lib/service.ts';
+import { Decisions, PlanForm, SwapForm, type SwapTarget } from './cards.tsx';
+import { ago, Modal, Person, type Act } from './parts.tsx';
 
-type Act = (method: string, route: string, body?: unknown) => Promise<void>;
 type Status = State['board'][number]['status'];
 
 const STATES: Record<Worker['state'], [icon: string, label: string]> = {
@@ -18,14 +20,6 @@ const COLUMNS: [Status, string, string][] = [
   ['doing', '進行中', 'AI 開始改檔後會自動出現。'],
   ['done', '完成', '併回主線後會自動移過來。'],
 ];
-
-function ago(iso: string, now: number): string {
-  const minutes = Math.floor((now - Date.parse(iso)) / 60_000);
-  if (minutes < 1) return '剛剛';
-  if (minutes < 60) return `${minutes} 分鐘前`;
-  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)} 小時前`;
-  return `${Math.floor(minutes / 1440)} 天前`;
-}
 
 const FAST = 3000;
 const SLOW = 20_000;
@@ -99,31 +93,37 @@ function useLive(initial: State) {
   return { state, error, act };
 }
 
-/** 等待的事可以繼續時，改分頁標題，也可以跳桌面通知。 */
-function useReadyAlert(state: State) {
-  const ready = state.workers.filter((w) => w.memberId === state.me.id && w.state === 'ready');
-  const seen = useRef(new Set(ready.map((w) => w.id)));
-  const ids = ready.map((w) => w.id).join();
+/** 可以繼續了，或有事要你決定：改分頁標題，也可以跳桌面通知。 */
+function useAlerts(state: State) {
+  const events = [
+    ...state.workers.filter((w) => w.memberId === state.me.id && w.state === 'ready').map((w) => ({ id: `ready-${w.id}`, title: '可以繼續了', body: `${w.title ?? w.tool}：跟 AI 說一聲就能接著做。` })),
+    ...state.cards.filter((c) => c.status === 'open' && ((c.canVote && c.myChoice === null) || (c.kind === 'help' && c.memberId !== state.me.id && !c.helper)))
+      .map((c) => ({ id: `card-${c.id}-${c.version}`, title: c.kind === 'help' ? `${c.who} 需要幫忙` : '等你決定', body: c.title })),
+  ];
+  const seen = useRef(new Set(events.map((e) => e.id)));
+  const ids = events.map((e) => e.id).join();
   useEffect(() => {
-    document.title = ready.length ? `（${ready.length}）可以繼續了 · 協作牆` : '協作牆';
-    for (const w of ready) {
-      if (seen.current.has(w.id)) continue;
+    document.title = events.length ? `（${events.length}）${events[0].title} · 協作牆` : '協作牆';
+    for (const e of events) {
+      if (seen.current.has(e.id)) continue;
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         try {
-          new Notification('可以繼續了', { body: `${w.title ?? w.tool}：隊友已經併回主線，跟 AI 說一聲就能接著做。`, tag: `ready-${w.id}` });
+          new Notification(e.title, { body: e.body, tag: e.id });
         } catch {
           // 手機瀏覽器不支援這種通知，分頁標題仍會更新
         }
       }
     }
-    seen.current = new Set(ready.map((w) => w.id));
+    seen.current = new Set(events.map((e) => e.id));
   }, [ids]);
 }
 
 export default function Dashboard({ initial }: { initial: State }) {
   const { state, error, act } = useLive(initial);
   const [release, setRelease] = useState<{ id: number; what: string; who: string } | null>(null);
-  useReadyAlert(state);
+  const [plan, setPlan] = useState<{ open: boolean; card: Card | null }>({ open: false, card: null });
+  const [swap, setSwap] = useState<SwapTarget | null>(null);
+  useAlerts(state);
   const now = Date.parse(state.now);
   const slot = (id: number | null) => state.members.findIndex((m) => m.id === id) + 1;
   const editing = state.workers.filter((w) => w.files.some((f) => f.units.length));
@@ -140,7 +140,10 @@ export default function Dashboard({ initial }: { initial: State }) {
             {state.collisions.length > 0 ? `，${state.collisions.length} 處相撞` : editing.length > 0 && '，沒有相撞'}
           </p>
         </div>
-        <NotifyButton />
+        <div className="tools">
+          <NotifyButton />
+          <button onClick={() => setPlan({ open: true, card: null })}>改計劃</button>
+        </div>
       </header>
       {error && <p className="alert" role="alert">{error}</p>}
       {state.collisions.length > 0 && (
@@ -151,6 +154,7 @@ export default function Dashboard({ initial }: { initial: State }) {
       )}
       <main className="wall">
         <div className="stack">
+          <Decisions state={state} act={act} now={now} slot={slot} onEdit={(card) => setPlan({ open: true, card })} />
           <section>
             <h2>現在誰在做什麼</h2>
             {state.workers.length === 0 && (
@@ -158,7 +162,7 @@ export default function Dashboard({ initial }: { initial: State }) {
             )}
             <ul className="workers">
               {state.workers.map((w) => (
-                <WorkerRow key={w.id} w={w} now={now} slot={slot(w.memberId)} onRelease={(id, what) => setRelease({ id, what, who: w.who })} />
+                <WorkerRow key={w.id} w={w} mine={w.memberId === state.me.id} act={act} now={now} slot={slot(w.memberId)} onSwap={setSwap} onRelease={(id, what) => setRelease({ id, what, who: w.who })} />
               ))}
             </ul>
           </section>
@@ -169,6 +173,8 @@ export default function Dashboard({ initial }: { initial: State }) {
           <Members state={state} act={act} now={now} slot={slot} />
         </div>
       </main>
+      <PlanForm state={state} act={act} editing={plan.card} open={plan.open} onClose={() => setPlan((p) => ({ ...p, open: false }))} />
+      <SwapForm target={swap} act={act} onClose={() => setSwap(null)} />
       <Modal open={Boolean(release)} title={`釋出 ${release?.what ?? ''}？`} onClose={() => setRelease(null)}>
         <p>釋出後，隊友的 AI 就能改這裡。{release?.who} 的修改不會不見，但如果還沒併回主線，合併時可能要處理衝突。</p>
         <div className="actions">
@@ -180,9 +186,25 @@ export default function Dashboard({ initial }: { initial: State }) {
   );
 }
 
-const Person = ({ name, slot }: { name: string; slot: number }) => <span className={`person p${slot > 8 ? 0 : slot}`}>{name}</span>;
+const MERGE = { asked: '等 AI 做完這一輪，就會開始檢查並併回主線', running: '正在併回主線', gated: '還不能併回主線', failed: '沒有併回主線' };
 
-function WorkerRow({ w, now, slot, onRelease }: { w: Worker; now: number; slot: number; onRelease: (id: number, what: string) => void }) {
+/** 自己的修改才有按鈕；隊友看得到做到哪。 */
+function Merge({ w, mine, act }: { w: Worker; mine: boolean; act: Act }) {
+  const edited = w.files.some((f) => f.units.length);
+  const send = (method: string) => act(method, `tasks/${w.id}/merge`);
+  if (!w.merge) return mine && edited && !w.cancelled ? <div className="merge"><button onClick={() => send('POST')}>併回主線</button></div> : null;
+  const { state, note } = w.merge;
+  return (
+    <div className="merge">
+      <p>{MERGE[state]}{note && `：${note}`}</p>
+      {mine && state === 'failed' && <button onClick={() => send('POST')}>再併一次</button>}
+      {mine && state !== 'running' && <button className="quiet" onClick={() => send('DELETE')}>{state === 'failed' ? '先不併' : '取消'}</button>}
+    </div>
+  );
+}
+
+type RowProps = { w: Worker; mine: boolean; act: Act; now: number; slot: number; onSwap: (t: SwapTarget) => void; onRelease: (id: number, what: string) => void };
+function WorkerRow({ w, mine, act, now, slot, onSwap, onRelease }: RowProps) {
   const [icon, label] = STATES[w.state];
   return (
     <li className="worker">
@@ -192,8 +214,18 @@ function WorkerRow({ w, now, slot, onRelease }: { w: Worker; now: number; slot: 
       </div>
       <h3>{w.title ?? (w.files.length ? 'AI 還沒寫任務名稱' : '還沒開始改檔')}</h3>
       <p className="meta">{w.tool}{w.branch && w.branch !== 'HEAD' && <> · 分支 <code>{w.branch}</code></>} · {ago(w.lastActiveAt, now)}</p>
-      {w.waitingFor.map((b, i) => (
-        <p key={i} className="wait">在等 {b.who} 的 <code>{b.file}</code> {b.label}</p>
+      {w.cancelled && <p className="wait">這個任務已經投票取消{w.files.some((f) => f.units.length) && '，但還有沒改回來的修改'}</p>}
+      {w.waitingFor.map((b) => (
+        <div key={b.id} className="wait">
+          在等 {b.who} 的 <code>{b.file}</code> {b.label}
+          {b.asked && <span className="meta"> · 已經問過 {b.who}，等回覆</span>}
+          {mine && !b.asked && (
+            <div className="choices">
+              <button onClick={() => onSwap({ id: b.id, what: `${b.file} 的 ${b.label}`, who: b.who, mode: 'yield' })}>請對方先讓</button>
+              <button onClick={() => onSwap({ id: b.id, what: `${b.file} 的 ${b.label}`, who: b.who, mode: 'together' })}>請對方一起改</button>
+            </div>
+          )}
+        </div>
       ))}
       {w.mutual && <p className="wait"><strong>兩邊正在互等。</strong>請其中一邊先併回主線，或釋出自己的登記。</p>}
       {w.files.length > 0 && (
@@ -211,6 +243,7 @@ function WorkerRow({ w, now, slot, onRelease }: { w: Worker; now: number; slot: 
           ))}
         </ul>
       )}
+      <Merge w={w} mine={mine} act={act} />
     </li>
   );
 }
@@ -255,6 +288,7 @@ function Board({ state, act, slot }: { state: State; act: Act; slot: (id: number
                 {cards.map((t) => (
                   <li key={t.id} className="card" draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', String(t.id))}>
                     <p>{t.title ?? 'AI 還沒寫任務名稱'}</p>
+                    {t.note && <p className="meta">{t.note}</p>}
                     <div className="line">
                       <span className="meta">#{t.id} {t.who && <Person name={t.who} slot={slot(t.memberId)} />}</span>
                       <select aria-label={`移動「${t.title ?? t.id}」`} value={t.status} onChange={(e) => move(t.id, e.target.value)}>
@@ -301,6 +335,8 @@ function Avoided({ data, now }: { data: State['avoided']; now: number }) {
   );
 }
 
+const PLACES = { latest: '已是最新的主線', dirty: '有新版，但有沒存好的修改，先沒更新', conflict: '和新版衝突，先沒更新' };
+
 function Members({ state, act, now, slot }: { state: State; act: Act; now: number; slot: (id: number) => number }) {
   const [invite, setInvite] = useState<{ code: string; server: string } | null>(null);
   const [removing, setRemoving] = useState<{ route: string; name: string } | null>(null);
@@ -329,7 +365,7 @@ function Members({ state, act, now, slot }: { state: State; act: Act; now: numbe
             {m.devices.length === 0 && <p className="meta">還沒連接電腦</p>}
             {m.devices.map((d) => (
               <div key={d.id} className="line meta">
-                <span>{d.name} · {d.lastSeenAt ? `${ago(d.lastSeenAt, now)}同步` : '還沒同步'}</span>
+                <span>{d.name} · {d.lastSeenAt ? `${ago(d.lastSeenAt, now)}同步` : '還沒同步'}{d.place && <><br />{PLACES[d.place]}</>}</span>
                 {m.id === state.me.id && <button className="quiet" onClick={() => setRemoving({ route: `devices/${d.id}`, name: d.name })}>移除</button>}
               </div>
             ))}
@@ -350,6 +386,7 @@ function Members({ state, act, now, slot }: { state: State; act: Act; now: numbe
         <Copy text={`npm install -g ${invite?.server}/wall-cli.tgz`} />
         <Copy text={`wall join ${invite?.server} ${invite?.code}`} />
         <p className="meta">連線碼 10 分鐘內有效，只能用一次，代表你的身分，不要傳給別人。朋友要自己登入後按這個按鈕。</p>
+        <p className="meta">新專案還沒選語言的話，推薦用 Rust：先執行 <code>cargo init</code> 再連接，併回主線前會自動跑 <code>cargo test</code>。</p>
       </Modal>
       <Modal open={Boolean(removing)} title={`移除 ${removing?.name ?? ''}？`} onClose={() => setRemoving(null)}>
         <p>{removing?.route.startsWith('members') ? '這位成員會馬上不能登入，登記的檔案也會全部釋出。' : '這台電腦會停止同步。之後可以用新的連線碼重新連接。'}</p>
@@ -378,21 +415,5 @@ function Copy({ text }: { text: string }) {
 function NotifyButton() {
   const [ask, setAsk] = useState(false);
   useEffect(() => setAsk(typeof Notification !== 'undefined' && Notification.permission === 'default'), []);
-  return ask ? <button onClick={async () => { await Notification.requestPermission(); setAsk(false); }}>可以繼續時通知我</button> : null;
-}
-
-function Modal({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (open && !ref.current?.open) ref.current?.showModal();
-    if (!open && ref.current?.open) ref.current.close();
-  }, [open]);
-  return (
-    <dialog ref={ref} onClose={onClose} onClick={(e) => e.target === e.currentTarget && onClose()} aria-label={title}>
-      <div className="modal">
-        <div className="line"><h2>{title}</h2><button className="quiet" onClick={onClose}>關閉</button></div>
-        {children}
-      </div>
-    </dialog>
-  );
+  return ask ? <button onClick={async () => { await Notification.requestPermission(); setAsk(false); }}>有事時通知我</button> : null;
 }

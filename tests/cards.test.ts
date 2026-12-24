@@ -87,6 +87,22 @@ test('加新套件：沒人同意前推不上主線，同意後才行', async ()
   assert.equal((await find(card.id))!.status, 'yes');
 });
 
+test('對話關掉再開新的：可以接著寫同一張卡片，舊的修改也接到新任務', async () => {
+  cat.write('requirements.txt', 'flask\n');
+  await cat.shell('pip install flask', () => {});
+  const [card] = await open('choice');
+  await cat.hook('SessionEnd', { reason: 'other' });
+  cat.session = 's2';
+  await cat.prompt();
+  await cat.start('換成 flask');
+  await cat.say('card', String(card.id), '用 flask 可以嗎？', '--option', '用 flask');
+  assert.deepEqual([(await find(card.id))!.title, (await find(card.id))!.options], ['用 flask 可以嗎？', ['用 flask', '改回來']]);
+  const mine = (await webs[0].state()).workers.filter((w) => w.who === 'cat');
+  assert.deepEqual(mine.map((w) => [w.title, w.files.map((f) => f.file)]), [['換成 flask', ['requirements.txt']]]);
+  cat.git('clean', '-fdq');
+  await cat.shell('git switch main', () => cat.git('switch', '-q', 'main'));
+});
+
 test('同意之後又多加一個套件，新的那個要重新問；不同意就擋著，拿掉才放行', async () => {
   amy.write('package.json', '{ "dependencies": { "zod": "4", "left-pad": "1" } }\n');
   await amy.shell('npm install left-pad', () => {});

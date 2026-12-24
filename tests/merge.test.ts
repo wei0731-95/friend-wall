@@ -12,7 +12,7 @@ before(async () => {
   [amy, ben] = made.team;
   webs = made.webs;
   amy.write('package.json', JSON.stringify({ scripts: { test: 'node check.js' } }));
-  amy.write('check.js', `const text = require('fs').readFileSync('src/auth.js', 'utf8');\nif (text.includes('BROKEN')) { console.error('1 failing'); process.exit(1); }\nconsole.log('ok');\n`);
+  amy.write('check.js', `const text = require('fs').readFileSync('src/auth.js', 'utf8');\nif (text.includes('BROKEN')) { console.error('1 failing'); process.exit(1); }\nconsole.log('ok');\nrequire('fs').writeFileSync('Cargo.lock', String(text.length + require('fs').readFileSync('src/style.css').length));\n`);
   amy.git('add', '-A');
   amy.git('commit', '-qm', '測試');
   amy.git('push', '-q');
@@ -67,6 +67,8 @@ test('檢查通過就併回主線，任務完成，卡片自動關掉', async ()
   assert.equal(res.code, 0, res.err);
   assert.match(res.out, /已併回主線。npm run test 通過/);
   assert.match(main(ben, 'src/auth.js'), /'ben'/);
+  assert.match(main(ben, 'Cargo.lock'), /^\d+$/); // 檢查時產生的鎖定檔也一起併回
+  assert.equal(ben.git('status', '--porcelain'), '');
   const state = await webs[0].state();
   assert.equal(state.cards.filter((c) => c.status === 'open').length, 0);
   assert.deepEqual(state.board.filter((t) => t.who === 'ben').map((t) => [t.title, t.status, t.note]), [['登入改用 email', 'done', 'npm run test 通過']]);
@@ -104,6 +106,7 @@ test('併不進去：貼出卡片，兩邊的修改都還在', async () => {
   await ben.start('style');
   // 兩邊在同一個位置各加一個新函式：協作牆不擋，Git 合併會衝突
   ben.write('src/auth.js', `${ben.read('src/auth.js')}\nexport function fromBen() {\n  return 'ben';\n}\n`);
+  ben.write('Cargo.lock', 'ben'); // 鎖定檔也不同，但真正要人處理的只有 auth.js
   await amy.prompt();
   amy.write('src/auth.js', `${amy.read('src/auth.js')}\nexport function fromAmy() {\n  return 'amy';\n}\n`);
   await amy.say('merge');
@@ -136,6 +139,22 @@ test('等同意的決定：先不併；同意後自動接著做，並把決定�
   // 自己寫的紀錄不會又變成「改計劃」的投票
   await until('拿到 PLAN.md', () => { try { return amy.read('PLAN.md'); } catch { return null; } });
   assert.equal((await webs[0].state()).cards.filter((c) => c.kind === 'plan').length, 0);
+});
+
+test('只有套件鎖定檔衝突時自動處理，不用麻煩人', async () => {
+  ben.git('pull', '-q', '--no-rebase', 'origin', 'main');
+  ben.write('src/style.css', `${ben.read('src/style.css')}i {}\n`);
+  ben.write('Cargo.lock', 'ben 加的套件');
+  await amy.prompt();
+  amy.write('extra.txt', 'x');
+  amy.write('src/auth.js', `// amy\n${amy.read('src/auth.js')}`);
+  await amy.say('merge');
+  await amy.stop();
+  await until('amy 先併回鎖定檔', () => { try { return main(amy, 'extra.txt'); } catch { return null; } });
+  const res = await ben.wall('merge');
+  assert.equal(res.code, 0, res.err);
+  assert.match(main(ben, 'src/style.css'), /i \{\}/);
+  assert.match(main(ben, 'src/auth.js'), /\/\/ amy/);
 });
 
 test('可能有密碼的檔案不會自動加進去', async () => {
